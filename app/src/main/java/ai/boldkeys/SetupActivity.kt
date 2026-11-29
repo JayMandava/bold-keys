@@ -52,6 +52,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -108,7 +109,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import java.io.File
 
 internal const val APPEARANCE_TEST_IME_OPTION = "ai.boldkeys.appearance_test"
-private const val MODEL_DOWNLOAD_NOTE = "This may take a few minutes. Keep this screen open until it finishes."
 
 class SetupActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -727,6 +727,23 @@ private fun androidx.compose.foundation.lazy.LazyListScope.contextItems(context:
 internal fun human(bytes: Long) = if (bytes >= 1_000_000_000) "%.1f GB".format(bytes / 1e9) else "${bytes / 1_000_000} MB"
 
 @Composable
+private fun ModelDownloadNote() {
+    Row(
+        Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(
+            Icons.Filled.Warning,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = MaterialTheme.colorScheme.tertiary,
+        )
+        SettingsDescription("This may take a few minutes. Keep this screen open until it finishes.", Modifier.weight(1f))
+    }
+}
+
+@Composable
 private fun ContextContent(context: Context) {
     ContextModels.init(context)
     var on by remember { mutableStateOf(Prefs.contextModel(context)) }
@@ -757,6 +774,7 @@ private fun ContextContent(context: Context) {
         }
         Section("Models") {
             val entries = ContextModels.entries()
+            if (entries.any { !it.custom && !ContextModels.installed(it) }) ModelDownloadNote()
             Column(Modifier.selectableGroup()) {
                 entries.forEach { e ->
                     val installed = ContextModels.installed(e)
@@ -785,7 +803,6 @@ private fun ContextContent(context: Context) {
                     )
                 }
             }
-            if (entries.any { !it.custom && !ContextModels.installed(it) }) Note(MODEL_DOWNLOAD_NOTE)
             Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 OutlinedButton(enabled = !importing, onClick = { picker.launch(arrayOf("*/*")) }) { Text(if (importing) "Importing…" else "Import a .gguf file") }
             }
@@ -977,6 +994,7 @@ private fun VoiceSettings(context: Context) {
             Note("Audio stays in memory on this device and is discarded after transcription or cancellation. There is no online recognition fallback. Voice is disabled in password fields.")
         }
         Section("Voice model") {
+            if (!installed) ModelDownloadNote()
             Note("Optional 32.2 MB multilingual Whisper Tiny Q5 model. Recordings are limited to 30 seconds.")
             FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = enabled && !busy && !installed, onClick = {
@@ -986,7 +1004,6 @@ private fun VoiceSettings(context: Context) {
                 if (busy) TextButton(onClick = { VoiceModel.cancel() }) { Text("Cancel download") }
                 if (installed && !busy) TextButton(onClick = { VoiceModel.delete(context); installed = false }) { Text("Delete model") }
             }
-            if (!installed) Note(MODEL_DOWNLOAD_NOTE)
             message?.let { Note(it) }
         }
         Section("Privacy") {
