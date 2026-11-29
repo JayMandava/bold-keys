@@ -731,7 +731,7 @@ private fun ModelDownloadNote() {
     Row(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             Icons.Filled.Warning,
