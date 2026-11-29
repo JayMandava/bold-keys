@@ -5,12 +5,15 @@ package ai.boldkeys
  * that looks like a name, an acronym, a handle, a web address or a version number is left exactly as typed.
  */
 object Autofix {
-    /** Characters that, right before a word, mean it is part of something else: @handle, #tag, a/path, name.domain, snake_case, 1-2, v1.2 */
-    private const val GLUE = "@#/\\._-:+&=%"
+    // Protect these separately from dictionary ranking. Merely being listed never creates a
+    // correction, completion or follower. Explicit learning remains a separate user choice.
+    private val EN_RECOGNITION_ONLY = setOf("thx", "json", "gradle", "adb")
+    internal fun recognizesOnly(e: SpellEngine, word: String): Boolean =
+        !e.accented && word.lowercase() in EN_RECOGNITION_ONLY
 
     /** [before] is everything typed before [word] (any length; only the end is looked at). Returns the replacement in lower case, or null to leave it. */
     fun fix(e: SpellEngine, word: String, before: String): String? {
-        if (!eligible(word, before, e.accented)) return null
+        if (!eligible(word, before, e.accented) || recognizesOnly(e, word)) return null
         if (isKnownForm(e, word)) return e.autocorrect(word, 0f) // leave it, except for the UK/US spelling switch
         // a capital at the start of a sentence may be a name (Fadil, Suni): only fix a plain slip there, never a bigger change
         // two-letter words are often abbreviations (np, ty, rn, fr): only a plain slip counts there (a neighbour key, a swap, a doubled letter)
@@ -39,8 +42,7 @@ object Autofix {
     fun eligible(word: String, before: String, accents: Boolean = false): Boolean {
         if (word.length < 2) return false
         if (!accents && word.any { it.code > 127 }) return false // accented or non-English letters: not the English dictionary's business
-        val prev = before.lastOrNull()
-        if (prev != null && (prev in GLUE || prev.isDigit() || prev.isLetter())) return false
+        if (!TypingBoundary.leftOfWord(before)) return false
         if (word.any { it.isUpperCase() }) {
             if (word.drop(1).any { it.isUpperCase() }) return false // an acronym or camelCase: NASA, iPhone, YouTube
             if (!sentenceStart(before)) return false // a capital in mid-sentence is a name

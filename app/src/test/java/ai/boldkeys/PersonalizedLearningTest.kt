@@ -1,9 +1,12 @@
 package ai.boldkeys
 
 import android.text.InputType
+import android.text.Selection
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.SurroundingText
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -24,10 +27,25 @@ class PersonalizedLearningTest {
     private lateinit var engine: SpellEngine
     private lateinit var learned: File
 
+    /** BaseInputConnection's fallback can return an unknown offset; use the real editable and selection. */
+    private class AnchoredConnection(view: View) : BaseInputConnection(view, true) {
+        override fun getSurroundingText(beforeLength: Int, afterLength: Int, flags: Int): SurroundingText? {
+            val buffer = editable ?: return null
+            val anchor = Selection.getSelectionStart(buffer)
+            val focus = Selection.getSelectionEnd(buffer)
+            if (anchor !in 0..buffer.length || focus !in 0..buffer.length) return null
+            val left = minOf(anchor, focus)
+            val right = maxOf(anchor, focus)
+            val start = maxOf(0, left - beforeLength)
+            val end = minOf(buffer.length, right + afterLength)
+            return SurroundingText(buffer.subSequence(start, end).toString(), left - start, right - start, start)
+        }
+    }
+
     @Before fun setUp() {
         service = Robolectric.buildService(BoldKeysService::class.java).get()
-        connection = BaseInputConnection(View(RuntimeEnvironment.getApplication()), true)
-        engine = SpellEngine(listOf("hello" to 1_000_000))
+        connection = AnchoredConnection(View(RuntimeEnvironment.getApplication()))
+        engine = SpellEngine(listOf("hello" to 1_000_000, "son" to 1_000_000))
         learned = File(service.filesDir, "learned.tsv").apply { delete() }
         ReflectionHelpers.setField(service, "engine", engine)
         ReflectionHelpers.setField(service, "engineLang", "en")
@@ -43,8 +61,16 @@ class PersonalizedLearningTest {
         ReflectionHelpers.setField(service, "smart", true)
     }
 
+    private fun clearEditor() {
+        val buffer = connection.editable!!
+        buffer.clear()
+        Selection.setSelection(buffer, 0)
+    }
+
+    private fun type(text: String) = text.forEach { service.onText(it.toString()) }
+
     private fun word(word: String, enter: Boolean = false) {
-        connection.editable!!.clear()
+        clearEditor()
         connection.commitText(word, 1)
         if (enter) service.onEnter() else service.onText(" ")
     }
@@ -161,24 +187,151 @@ class PersonalizedLearningTest {
     @Test fun delayedModelOutputRechecksSafetyEditorAndJob() {
         start()
         ReflectionHelpers.setField(service, "contextOn", true)
+        ReflectionHelpers.setField(service, "autocorrectOn", true)
         ReflectionHelpers.setField(service, "lmJob", 7)
-        connection.commitText("helo ", 1)
-        fun apply(pick: String, job: Int = 7) = ReflectionHelpers.callInstanceMethod<Unit>(service, "applyContextPick",
-            ReflectionHelpers.ClassParameter.from(SpellEngine::class.java, engine),
-            ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, job),
-            ReflectionHelpers.ClassParameter.from(String::class.java, "helo"),
-            ReflectionHelpers.ClassParameter.from(String::class.java, "helo"),
-            ReflectionHelpers.ClassParameter.from(String::class.java, pick),
-            ReflectionHelpers.ClassParameter.from(String::class.java, " "))
-        apply("fuck"); assertEquals("helo ", connection.editable.toString())
-        apply("hello", 6); assertEquals("helo ", connection.editable.toString())
-        ReflectionHelpers.setField(service, "urlLike", true)
-        apply("hello"); assertEquals("helo ", connection.editable.toString())
-        ReflectionHelpers.setField(service, "urlLike", false)
-        ReflectionHelpers.setField(service, "smart", false)
-        apply("hello"); assertEquals("helo ", connection.editable.toString())
-        ReflectionHelpers.setField(service, "smart", true)
-        apply("hello"); assertEquals("hello ", connection.editable.toString())
+        val raw = "we say helo "
+        connection.commitText(raw, 1)
+        fun apply(pick: String, job: Int = 7, editor: InputConnection = connection,
+                  caret: Int = raw.length, left: String = raw) =
+            ReflectionHelpers.callInstanceMethod<Unit>(service, "applyContextPick",
+                ReflectionHelpers.ClassParameter.from(SpellEngine::class.java, engine),
+                ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, job),
+                ReflectionHelpers.ClassParameter.from(String::class.java, "helo"),
+                ReflectionHelpers.ClassParameter.from(String::class.java, "helo"),
+                ReflectionHelpers.ClassParameter.from(String::class.java, pick),
+                ReflectionHelpers.ClassParameter.from(String::class.java, " "),
+                ReflectionHelpers.ClassParameter.from(InputConnection::class.java, editor),
+                ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, caret),
+                ReflectionHelpers.ClassParameter.from(String::class.java, left))
+        fun unchanged() = assertEquals(raw, connection.editable.toString())
+
+        apply("fuck"); unchanged()
+        apply("hello", job = 6); unchanged()
+        apply("hello", editor = AnchoredConnection(View(RuntimeEnvironment.getApplication()))); unchanged()
+        apply("hello", caret = raw.lastIndex); unchanged()
+        apply("hello", left = "we saw helo "); unchanged()
+        Selection.setSelection(connection.editable!!, raw.lastIndex, raw.length)
+        apply("hello"); unchanged()
+        Selection.setSelection(connection.editable!!, raw.length)
+        for ((field, disabled) in listOf("urlLike" to true, "smart" to false, "autocorrectOn" to false)) {
+            ReflectionHelpers.setField(service, field, disabled)
+            apply("hello"); unchanged()
+            ReflectionHelpers.setField(service, field, !disabled)
+        }
+        ReflectionHelpers.setField(service, "lmCaret", raw.length)
+        service.onUpdateSelection(raw.lastIndex, raw.lastIndex, raw.length, raw.length, -1, -1)
+        assertEquals(7, ReflectionHelpers.getField<Int>(service, "lmJob"))
+        // Coalesced move starts before the model's expected caret and returns there.
+        Selection.setSelection(connection.editable!!, 2)
+        service.onUpdateSelection(raw.lastIndex, raw.lastIndex, 2, 2, -1, -1)
+        Selection.setSelection(connection.editable!!, raw.length)
+        service.onUpdateSelection(2, 2, raw.length, raw.length, -1, -1)
+        apply("hello"); unchanged()
+        assertEquals(8, ReflectionHelpers.getField<Int>(service, "lmJob"))
+        apply("hello", job = 8)
+        assertEquals("we say hello ", connection.editable.toString())
+        service.onDelete()
+        unchanged()
     }
 
+    @Test fun recognitionOnlyDoesNotPersistOrBecomeAFollowerAfterRepeatedTyping() {
+        start()
+        ReflectionHelpers.setField(service, "autocorrectOn", true)
+        assertEquals("son", engine.autocorrect("json")) // the narrow service guard has something to prevent
+        repeat(4) { index ->
+            clearEditor()
+            connection.commitText("use ", 1)
+            type("json")
+            if (index % 2 == 0) service.onText(" ") else service.onEnter()
+            assertTrue(connection.editable.toString().startsWith("use json"))
+        }
+        clearEditor()
+        connection.commitText("use ", 1)
+        type("referenceword ")
+        clearEditor()
+        type("json nextordinary ")
+        service.onFinishInput()
+        assertEquals(1, engine.learnedSnapshot()["referenceword"])
+        assertEquals("ordinary next word is retained", 1, engine.learnedSnapshot()["nextordinary"])
+        assertTrue("baseline pair should still be learned", "use referenceword" in engine.learningSnapshot())
+        assertFalse("json nextordinary" in engine.learningSnapshot())
+        assertFalse("json" in engine.learnedSnapshot())
+        assertFalse("use json" in engine.learningSnapshot())
+        assertFalse("json" in engine.nextWords("use", 4))
+        assertFalse("json" in learned.readText())
+        // An explicit Personal Dictionary choice is separate from automatic typing/Enter.
+        engine.teach("json")
+        assertTrue(engine.isWord("json"))
+    }
+
+    @Test fun periodWaitsForSpaceButLeavesUrlAndUndoVerbatim() {
+        start()
+        ReflectionHelpers.setField(service, "autocorrectOn", true)
+        type("hellp.")
+        assertEquals("hellp.", connection.editable.toString())
+        type(" ")
+        assertEquals("hello. ", connection.editable.toString())
+        service.onDelete()
+        assertEquals("hellp. ", connection.editable.toString())
+
+        // Use a fresh unlearned ordinary typo and verify a following label cancels the pending edit.
+        clearEditor()
+        type("hrllo.com ")
+        assertEquals("hrllo.com ", connection.editable.toString())
+    }
+
+    @Test fun expectedCaretPreservesUndoButCoalescedDepartureAndReturnInvalidatesIt() {
+        start()
+        ReflectionHelpers.setField(service, "autocorrectOn", true)
+        type("hellp ")
+        assertEquals("hello ", connection.editable.toString())
+        service.onUpdateSelection(5, 5, 6, 6, -1, -1)
+        service.onDelete()
+        assertEquals("hellp ", connection.editable.toString())
+
+        clearEditor()
+        type("hrllo ")
+        assertEquals("hello ", connection.editable.toString())
+        Selection.setSelection(connection.editable!!, 2)
+        service.onUpdateSelection(5, 5, 2, 2, -1, -1)
+        Selection.setSelection(connection.editable!!, 6)
+        service.onUpdateSelection(2, 2, 6, 6, -1, -1)
+        service.onDelete()
+        assertEquals("hello", connection.editable.toString())
+        assertFalse("hrllo" in engine.learnedSnapshot())
+    }
+
+    @Test fun hidingKeyboardCancelsPendingPeriodUndoAndModelJob() {
+        start()
+        ReflectionHelpers.setField(service, "autocorrectOn", true)
+        type("hellp.")
+        val priorJob = ReflectionHelpers.getField<Int>(service, "lmJob")
+        ReflectionHelpers.setField(service, "lmCaret", 6)
+        service.onWindowHidden()
+        assertNull(ReflectionHelpers.getField<Int?>(service, "lmCaret"))
+        assertTrue(ReflectionHelpers.getField<Int>(service, "lmJob") > priorJob)
+        type(" ")
+        assertEquals("hellp. ", connection.editable.toString())
+
+        clearEditor()
+        type("hrllo ")
+        assertEquals("hello ", connection.editable.toString())
+        service.onWindowHidden()
+        service.onDelete()
+        assertEquals("hello", connection.editable.toString())
+        assertFalse("hrllo" in engine.learnedSnapshot())
+    }
+
+    @Test fun identicalEarlierTailCannotConsumeLaterUndo() {
+        start()
+        ReflectionHelpers.setField(service, "autocorrectOn", true)
+        connection.commitText("hello ", 1)
+        type("hellp ")
+        assertEquals("hello hello ", connection.editable.toString())
+        // No cursor callback: the real editor snapshot itself must reject the wrong caret.
+        Selection.setSelection(connection.editable!!, "hello ".length)
+        service.onDelete()
+        assertEquals("hellohello ", connection.editable.toString())
+        assertFalse("hellp" in engine.learnedSnapshot())
+    }
 }

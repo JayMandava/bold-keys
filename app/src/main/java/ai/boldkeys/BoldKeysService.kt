@@ -11,6 +11,7 @@ import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.widget.LinearLayout
 import java.io.File
 import java.util.concurrent.Executors
@@ -33,7 +34,6 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     private var autoCapsOn = true
     private var doubleSpaceOn = true
     private var nextWordOn = true
-    private var lastSpaceAt = 0L
     private var learnedStamp = 0L
     private var learnedRevision = 0L
     private var engineGeneration = 0
@@ -47,11 +47,26 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     @Volatile private var lm: ContextLm? = null
     @Volatile private var lmId: String? = null
     private var contextOn = false
-    private var lmJob = 0
+    @Volatile private var lmJob = 0
+    private var lmCaret: Int? = null
 
     /** The last autocorrect, kept so Backspace right after it can put back what was typed. */
-    private class Undo(val typed: String, val fixed: String, val sep: String)
+    private class Undo(val typed: String, val fixed: String, val sep: String,
+                       val editor: InputConnection, val caret: Int)
     private var undo: Undo? = null
+
+    private data class DeferredPeriod(val pending: TypingBoundary.PendingPeriod, val editor: InputConnection)
+    private var deferredPeriod: DeferredPeriod? = null
+    private data class FirstSpace(val editor: InputConnection, val caret: Int, val time: Long)
+    private var firstSpace: FirstSpace? = null
+
+    private fun clearTransientTypingEdits() {
+        deferredPeriod = null
+        undo = null
+        lmCaret = null
+        ++lmJob
+        firstSpace = null
+    }
 
     private val preferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
@@ -83,12 +98,13 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     }
     override fun onVoiceCancel() { cancelVoice() }
     override fun onVoiceStart(): Boolean {
+        deferredPeriod = null
         if (!voiceReady() || voicePhase != KeyboardView.VoiceState.IDLE) return false
         val connection = currentInputConnection ?: return false
         val anchor = runCatching { VoiceEditorAnchor.capture(connection) }.getOrNull() ?: return false
         val epoch = ++voiceEpoch
         voiceAnchor = anchor; voicePhase = KeyboardView.VoiceState.STARTING
-        ++lmJob; undo = null; lastSpaceAt = 0
+        ++lmJob; undo = null; firstSpace = null
         val capture = VoiceCapture(this, Prefs.language(this), { phase ->
             if (epoch == voiceEpoch) {
                 when (phase) {
@@ -122,7 +138,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
         if (!eligible) return
         if (output != null) {
             // Only word-boundary spacing is added; never invoke Send or autocorrect.
-            ++lmJob; undo = null; lastSpaceAt = 0
+            ++lmJob; undo = null; firstSpace = null
             if (runCatching { connection.commitText(output, 1) }.getOrDefault(false)) scheduleRefresh()
         } else if (error != null && ::kb.isInitialized) {
             // Nonvisual feedback only; never announce the transcript or add keyboard UI.
@@ -179,31 +195,38 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
      * After a space or punctuation mark has been typed, asks the model whether the word before it was the right one. This runs behind the typing
      * (the space is already in): if the model disagrees and nothing has been typed since, the word is swapped in place and Backspace undoes it.
      */
-    private fun judgeInContext(word: String, fixed: String?, sep: String, before: String) {
+    private fun judgeInContext(word: String, fixed: String?, sep: String, before: String,
+                               editor: InputConnection, caret: Int) {
         val e = engine ?: return
-        if (!contextOn || lm == null || !Autofix.eligible(word, before, e.accented) || !word.all { it.isLetter() || it == '\'' }) return
+        if (!contextOn || !autocorrectOn || lm == null || Autofix.recognizesOnly(e, word) ||
+            !Autofix.eligible(word, before, e.accented) || !word.all { it.isLetter() || it == '\'' }) return
         val left = ContextJudge.leftContext(before) ?: return
         val shownWord = fixed ?: word
+        val leftAnchor = (before + shownWord + sep).takeLast(TypingBoundary.LOOK_BEHIND)
         val job = ++lmJob
+        lmCaret = caret
         lmWorker.execute {
             val model = lm ?: return@execute
             if (job != lmJob) return@execute // a newer word has been typed: this one is stale
             val pick = ContextJudge.judge(model, e, left, word, fixed, sep != " ") ?: return@execute
-            ui.post { applyContextPick(e, job, word, shownWord, pick, sep) }
+            ui.post { applyContextPick(e, job, word, shownWord, pick, sep, editor, caret, leftAnchor) }
         }
     }
 
     /** Revalidate delayed model output against the current editor and the local output policy. */
-    private fun applyContextPick(e: SpellEngine, job: Int, word: String, shownWord: String, pick: String, sep: String) {
+    private fun applyContextPick(e: SpellEngine, job: Int, word: String, shownWord: String, pick: String, sep: String,
+                                 editor: InputConnection, caret: Int, leftAnchor: String) {
         val ic = currentInputConnection ?: return
+        if (ic !== editor || !smart || !contextOn || !autocorrectOn || urlLike || engine !== e ||
+            Autofix.recognizesOnly(e, word) || !SuggestionSafety.allows(pick) || job != lmJob) return
+        lmCaret = null
         val tail = shownWord + sep
-        if (!smart || !contextOn || urlLike || engine !== e || !SuggestionSafety.allows(pick) || job != lmJob || ic.getTextBeforeCursor(tail.length, 0)?.toString() != tail) return
+        val snapshot = editorSnapshot(ic, leftAnchor.length) ?: return
+        if (!snapshot.atWordEnd || snapshot.before != leftAnchor || snapshot.caret != caret) return
         val out = matchCase(word, pick)
-        ic.beginBatchEdit()
-        ic.deleteSurroundingText(tail.length, 0)
-        ic.commitText(out + sep, 1)
-        ic.endBatchEdit()
-        undo = Undo(word, out, sep)
+        if (!replaceBeforeCursor(ic, tail, out + sep)) return
+        firstSpace = null
+        undo = Undo(word, out, sep, editor, caret - tail.length + out.length + sep.length)
         refreshAutoCaps(); refreshStrip()
     }
 
@@ -301,9 +324,9 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
         // Flush the previous ordinary editor before changing policy. Incognito text is never added.
         cancelVoice()
         saveLearned()
-        undo = null; lastSpaceAt = 0
+        clearTransientTypingEdits()
+        selStart = info.initialSelStart; selEnd = info.initialSelEnd
         smart = false; shown = emptyList() // no prior-editor candidates while new input policy is being applied
-        ++lmJob // discard pending context corrections from the previous editor
         super.onStartInput(info, restarting)
         applyLearningPolicy(info)
         if (::kb.isInitialized) kb.resetAccessibilityInput()
@@ -343,16 +366,16 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
         smart = cls == InputType.TYPE_CLASS_TEXT &&
             (search || urlLike || info.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS == 0) &&
             variation !in (if (search || urlLike) SECRET_VARIATIONS else PRIVATE_VARIATIONS)
-        lastSpaceAt = 0
-        undo = null
+        clearTransientTypingEdits()
         refreshAutoCaps()
         refreshStrip()
         refreshInsets()
     }
 
-    override fun onFinishInputView(finishingInput: Boolean) { inlineAutofill?.clear(); cancelVoice(); super.onFinishInputView(finishingInput) }
-    override fun onWindowHidden() { inlineAutofill?.clear(); cancelVoice(); super.onWindowHidden() }
+    override fun onFinishInputView(finishingInput: Boolean) { clearTransientTypingEdits(); inlineAutofill?.clear(); cancelVoice(); super.onFinishInputView(finishingInput) }
+    override fun onWindowHidden() { clearTransientTypingEdits(); inlineAutofill?.clear(); cancelVoice(); super.onWindowHidden() }
     override fun onFinishInput() {
+        clearTransientTypingEdits()
         inlineAutofill?.clear()
         cancelVoice(); voiceEditor = false; updateVoice()
         super.onFinishInput()
@@ -378,6 +401,14 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         if ((voicePhase != KeyboardView.VoiceState.IDLE) && (oldSelStart != newSelStart || oldSelEnd != newSelEnd)) cancelVoice()
+        if (deferredPeriod?.pending?.compatibleSelectionUpdate(oldSelStart, oldSelEnd, newSelStart, newSelEnd) == false) {
+            deferredPeriod = null
+        }
+        fun keepsAnchor(caret: Int) =
+            TypingBoundary.keepsSelectionAnchor(caret, oldSelStart, oldSelEnd, newSelStart, newSelEnd)
+        if (undo?.caret?.let(::keepsAnchor) == false) undo = null
+        if (firstSpace?.caret?.let(::keepsAnchor) == false) firstSpace = null
+        if (lmCaret?.let(::keepsAnchor) == false) { lmCaret = null; ++lmJob }
         selStart = newSelStart; selEnd = newSelEnd
         ui.removeCallbacks(hideRunnable) // the cursor moved: the tap was in the field, not away from it
         if (::bar.isInitialized) scheduleRefresh()
@@ -394,63 +425,141 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
 
     override fun onText(text: String) {
         if (voicePhase != KeyboardView.VoiceState.IDLE) cancelVoice()
+        ++lmJob; lmCaret = null
+        val period = deferredPeriod
+        deferredPeriod = null // every subsequent action consumes or cancels the pending decision
+        val previousSpace = firstSpace
+        firstSpace = null
         val ic = currentInputConnection ?: return
+        val prose = smart && !urlLike
+        if (text == " " && prose && period != null && finishPeriod(ic, period)) return
         val e = engine
-        if (smart && !urlLike && doubleSpaceOn && text == " ") {
-            // Two spaces after a word or emoji end the sentence. Inspect a whole grapheme:
-            // an emoji can end in a surrogate, variation selector, skin tone or ZWJ sequence.
-            val before = ic.getTextBeforeCursor(DoubleSpacePeriod.LOOK_BEHIND, 0)?.toString() ?: ""
-            val now = SystemClock.uptimeMillis()
-            if (DoubleSpacePeriod.shouldReplace(before, now, lastSpaceAt)) {
-                ic.deleteSurroundingText(1, 0)
-                ic.commitText(". ", 1)
-                lastSpaceAt = 0; undo = null
-                refreshAutoCaps(); refreshStrip()
-                return
-            }
-            lastSpaceAt = now
-        } else lastSpaceAt = 0
-        // Looking for a text face reads the text before the cursor, a blocking call into the app that took most of the time of a key press. Only a character that can end a face (or a space or punctuation mark) needs it.
-        if (smart && !urlLike && emoticonsOn && text.length == 1 && (text[0] in EMOTICON_ENDS || text[0] in SEPARATORS) && convertEmoticon(ic, text)) return
-        if (smart && e != null && text.length == 1 && text[0] in SEPARATORS) {
-            val word = currentWord()
+        val separator = prose && text.length == 1 && text[0] in SEPARATORS
+        val checkEmoticon = prose && emoticonsOn && text.length == 1 && (separator || text[0] in EMOTICON_ENDS)
+        val snapshot = when {
+            separator -> editorSnapshot(ic)
+            checkEmoticon -> editorSnapshot(ic, 6)
+            else -> null
+        }
+        if (doubleSpaceOn && text == " " && snapshot?.atWordEnd == true && previousSpace != null && previousSpace.editor === ic &&
+            snapshot.caret == previousSpace.caret &&
+            DoubleSpacePeriod.shouldReplace(snapshot.before.takeLast(DoubleSpacePeriod.LOOK_BEHIND), SystemClock.uptimeMillis(), previousSpace.time)) {
+            undo = null
+            if (!replaceBeforeCursor(ic, " ", ". ")) ic.commitText(" ", 1)
+            refreshAutoCaps(); refreshStrip()
+            return
+        }
+        if (checkEmoticon && snapshot != null && convertEmoticon(ic, text, snapshot)) return
+        if (separator && snapshot != null) {
+            val word = wordAtEnd(snapshot.before)
             if (word.isNotEmpty()) {
-                val ctx = ic.getTextBeforeCursor(160, 0)?.toString()?.dropLast(word.length) ?: ""
-                val fix = if (!urlLike && lang == "en" && word == "i" && !ctx.lastOrNull().let { it != null && (it.isLetterOrDigit() || it in "@#/._-") }) "I" else if (autocorrectOn && !urlLike) Autofix.fix(e, word, ctx)?.takeIf(SuggestionSafety::allows)?.let { matchCase(word, it) } else null
-                if (fix != null && fix != word) {
-                    ic.deleteSurroundingText(word.length, 0)
-                    ic.commitText(fix + text, 1)
-                    undo = Undo(word, fix, text)
-                    refreshAutoCaps(); refreshStrip()
-                    if (contextOn && lm != null) judgeInContext(word, fix, text, ctx)
+                val ctx = snapshot.before.dropLast(word.length)
+                val standalone = TypingBoundary.leftOfWord(ctx)
+                val recognized = e != null && Autofix.recognizesOnly(e, word)
+                val canLearn = standalone && snapshot.atWordEnd && learningAllowed && !recognized
+                // A colon or question mark can begin a URL scheme/query. Keep their raw prefix.
+                val mayCorrect = !recognized && standalone && snapshot.atWordEnd && snapshot.caret != null &&
+                    text != ":" && text != "?"
+                val candidate = if (!mayCorrect) null else
+                    TypingBoundary.englishI(word, ctx, lang, autoCapsOn)
+                        ?: if (autocorrectOn && e != null) Autofix.fix(e, word, ctx)?.takeIf(SuggestionSafety::allows)
+                            ?.let { matchCase(word, it) } else null
+                val mayUseContext = mayCorrect && text != "." && autocorrectOn && contextOn && lm != null && e != null
+                if (text == ".") {
+                    // The editor sees the period immediately. Only an immediately following keyboard
+                    // Space and an unmodified editor/tail let us finish a plain sentence correction.
+                    undo = null
+                    val pending = if (candidate != null && candidate != word && snapshot.caret != null)
+                        TypingBoundary.PendingPeriod(word, candidate, snapshot.before, snapshot.caret + 1) else null
+                    // A period may still turn out to be part of a URL; do not learn the prefix yet.
+                    if (ic.commitText(".", 1) && pending != null) deferredPeriod = DeferredPeriod(pending, ic)
+                    scheduleRefresh()
                     return
                 }
-                if (learningAllowed) { reloadLearnedIfChanged(); e.noteTyped(word, previousWord(ctx)) }
-                if (contextOn && lm != null && !urlLike) { ic.commitText(text, 1); undo = null; refreshAutoCaps(); refreshStrip(); judgeInContext(word, null, text, ctx); return }
+                if (candidate != null && candidate != word && snapshot.caret != null) {
+                    val caret = snapshot.caret - word.length + candidate.length + text.length
+                    if (!replaceBeforeCursor(ic, word, candidate + text)) {
+                        undo = null
+                        ic.commitText(text, 1)
+                        scheduleRefresh()
+                        return
+                    }
+                    undo = Undo(word, candidate, text, ic, caret)
+                    rememberSpace(ic, text, caret)
+                    refreshAutoCaps(); refreshStrip()
+                    if (mayUseContext) judgeInContext(word, candidate, text, ctx, ic, caret)
+                    return
+                }
+                if (canLearn && e != null && text != ":" && text != "?") { reloadLearnedIfChanged(); e.noteTyped(word, previousWordForLearning(e, ctx)) }
+                if (mayUseContext) {
+                    val inserted = ic.commitText(text, 1)
+                    undo = null; refreshAutoCaps(); refreshStrip()
+                    if (inserted) {
+                        val caret = snapshot.caret + text.length
+                        rememberSpace(ic, text, caret)
+                        judgeInContext(word, null, text, ctx, ic, caret)
+                    }
+                    return
+                }
             }
         }
         undo = null
-        ic.commitText(text, 1)
+        if (ic.commitText(text, 1) && snapshot?.atWordEnd == true) {
+            snapshot.caret?.let { rememberSpace(ic, text, it + text.length) }
+        }
         scheduleRefresh()
     }
 
+    private fun rememberSpace(ic: InputConnection, text: String, caret: Int) {
+        if (doubleSpaceOn && text == " ") firstSpace = FirstSpace(ic, caret, SystemClock.uptimeMillis())
+    }
+
+    private fun replaceBeforeCursor(ic: InputConnection, original: String, replacement: String): Boolean {
+        ic.beginBatchEdit()
+        try {
+            if (!ic.deleteSurroundingText(original.length, 0)) return false
+            if (ic.commitText(replacement, 1)) return true
+            ic.commitText(original, 1)
+            return false
+        } finally {
+            ic.endBatchEdit()
+        }
+    }
+
+    private fun editorSnapshot(ic: InputConnection, before: Int = TypingBoundary.LOOK_BEHIND): TypingBoundary.Snapshot? {
+        val text = ic.getSurroundingText(before, 1, 0) ?: return null
+        return TypingBoundary.snapshot(text.text, text.selectionStart, text.selectionEnd, text.offset, before)
+    }
+
+    private fun finishPeriod(ic: InputConnection, state: DeferredPeriod): Boolean {
+        val p = state.pending
+        if (ic !== state.editor || !p.matches(editorSnapshot(ic, TypingBoundary.LOOK_BEHIND + 1))) return false
+        if (!replaceBeforeCursor(ic, p.originalTail, p.replacement + ". ")) return false
+        undo = Undo(p.original, p.replacement, ". ", ic,
+            p.caretAfterPeriod + p.replacement.length - p.original.length + 1)
+        refreshAutoCaps(); refreshStrip()
+        return true
+    }
+
     /** Turns a text emoticon just completed by [typed] into its emoji; the undo list remembers it so Backspace gives the text back. */
-    private fun convertEmoticon(ic: android.view.inputmethod.InputConnection, typed: String): Boolean {
-        val before = ic.getTextBeforeCursor(6, 0)?.toString() ?: return false
+    private fun convertEmoticon(ic: InputConnection, typed: String, snapshot: TypingBoundary.Snapshot): Boolean {
+        val caret = snapshot.caret ?: return false
+        if (!snapshot.atWordEnd) return false
+        val before = snapshot.before
         fun boundary(len: Int, k: String) = len == k.length || before[len - k.length - 1].isWhitespace()
         val now = before + typed
         for ((k, emoji) in Layouts.emoticonsNow) if (now.endsWith(k) && boundary(now.length, k)) {
-            ic.deleteSurroundingText(k.length - 1, 0)
-            ic.commitText(emoji, 1)
-            undo = Undo(k, emoji, "")
+            if (!replaceBeforeCursor(ic, k.dropLast(1), emoji)) return false
+            undo = Undo(k, emoji, "", ic, caret - (k.length - 1) + emoji.length)
             refreshAutoCaps(); refreshStrip()
             return true
         }
         if (typed.length == 1 && typed[0] in SEPARATORS) {
             for ((k, emoji) in Layouts.emoticonsOnSpace) if (before.endsWith(k) && boundary(before.length, k)) {
-                ic.deleteSurroundingText(k.length, 0)
-                ic.commitText(emoji + typed, 1)
-                undo = Undo(k, emoji, typed)
+                if (!replaceBeforeCursor(ic, k, emoji + typed)) return false
+                val after = caret - k.length + emoji.length + typed.length
+                undo = Undo(k, emoji, typed, ic, after)
+                rememberSpace(ic, typed, after)
                 refreshAutoCaps(); refreshStrip()
                 return true
             }
@@ -459,9 +568,10 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     }
 
     private val directCallGuard = DirectCallGuard()
-    override fun onShortcutGestureStart() { directCallGuard.beginGesture() }
+    override fun onShortcutGestureStart() { deferredPeriod = null; firstSpace = null; directCallGuard.beginGesture() }
 
     override fun onShortcut(letter: Char): Boolean {
+        deferredPeriod = null; firstSpace = null; ++lmJob
         if (voicePhase != KeyboardView.VoiceState.IDLE) cancelVoice()
         val sc = Shortcuts.get(this, letter) ?: return false
         if (sc.type == Shortcut.DIRECT_CALL && !directCallGuard.acquire()) return true
@@ -473,9 +583,10 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
 
     /** A letter was held and an accented form chosen: it replaces the plain letter that was typed when the key went down. */
     override fun onAccent(accent: String) {
+        deferredPeriod = null; ++lmJob
         if (voicePhase != KeyboardView.VoiceState.IDLE) cancelVoice()
         val ic = currentInputConnection ?: return
-        lastSpaceAt = 0
+        firstSpace = null
         undo = null
         ic.deleteSurroundingText(1, 0)
         ic.commitText(accent, 1)
@@ -484,18 +595,21 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     }
 
     override fun onDelete() {
+        deferredPeriod = null; ++lmJob
         if (voicePhase != KeyboardView.VoiceState.IDLE) cancelVoice()
         val ic = currentInputConnection ?: return
-        lastSpaceAt = 0
+        firstSpace = null
         val u = undo
         if (u != null) {
             val tail = u.fixed + u.sep
-            if (ic.getTextBeforeCursor(tail.length, 0)?.toString() == tail) {
+            val snapshot = editorSnapshot(ic, tail.length)
+            if (ic === u.editor && snapshot?.caret == u.caret && !snapshot.hasSelection && snapshot.before == tail) {
                 // take the correction back: what was typed returns, and the word is learned so it is not "fixed" again
-                ic.deleteSurroundingText(tail.length, 0)
-                ic.commitText(u.typed + u.sep, 1)
-                if (learningAllowed && u.typed.all { it.isLetter() || it == '\'' }) { reloadLearnedIfChanged(); engine?.teach(u.typed) }
                 undo = null
+                if (!replaceBeforeCursor(ic, tail, u.typed + u.sep)) return
+                if (learningAllowed && u.typed.all { it.isLetter() || it == '\'' }) {
+                    reloadLearnedIfChanged(); engine?.teach(u.typed)
+                }
                 refreshAutoCaps(); refreshStrip()
                 return
             }
@@ -517,16 +631,22 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     }
 
     override fun onEnter() {
+        deferredPeriod = null; ++lmJob
         if (voicePhase != KeyboardView.VoiceState.IDLE) cancelVoice()
-        lastSpaceAt = 0
+        firstSpace = null
         val info = currentInputEditorInfo
         val action = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
         val noAction = info != null && info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
-        val word = currentWord()
-        if (smart && learningAllowed && word.isNotEmpty()) {
-            reloadLearnedIfChanged()
-            val before = currentInputConnection?.getTextBeforeCursor(160, 0)?.toString().orEmpty().dropLast(word.length)
-            engine?.noteTyped(word, previousWord(before))
+        val e = engine
+        val snapshot = if (smart && !urlLike && learningAllowed && e != null)
+            currentInputConnection?.let { editorSnapshot(it) } else null
+        val word = snapshot?.let { wordAtEnd(it.before) }.orEmpty()
+        if (snapshot != null && snapshot.atWordEnd && word.isNotEmpty() && e != null && !Autofix.recognizesOnly(e, word)) {
+            val before = snapshot.before.dropLast(word.length)
+            if (TypingBoundary.leftOfWord(before)) {
+                reloadLearnedIfChanged()
+                e.noteTyped(word, previousWordForLearning(e, before))
+            }
         }
         undo = null
         if (!noAction && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
@@ -544,6 +664,11 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     private fun currentWord(): String {
         val ic = currentInputConnection ?: return ""
         val before = ic.getTextBeforeCursor(40, 0)?.toString() ?: return ""
+        return wordAtEnd(before)
+    }
+
+    private fun wordAtEnd(context: String): String {
+        val before = context.takeLast(40)
         var i = before.length
         while (i > 0 && (before[i - 1].isLetter() || before[i - 1] == '\'')) i--
         if (i == 0 && before.length == 40) return ""
@@ -553,6 +678,10 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     }
 
     private fun previousWord(before: String): String = Lang.stripElision(LearningData.previousWord(before), lang)
+
+    // A protected predecessor is never a new pair key, but the ordinary next word is still learned.
+    private fun previousWordForLearning(e: SpellEngine, before: String): String =
+        previousWord(before).takeUnless { Autofix.recognizesOnly(e, it) }.orEmpty()
 
     private fun editorAllowsSuggestions(): Boolean {
         val info = currentInputEditorInfo ?: return false
@@ -592,18 +721,22 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     }
 
     override fun onPick(index: Int) {
+        deferredPeriod = null
         if (voicePhase != KeyboardView.VoiceState.IDLE) cancelVoice()
         if (::kb.isInitialized && kb.pickerOpen()) return // a tap on the trackpad must not drop a word into the text while the picker is open
         val ic = currentInputConnection ?: return
         val pick = shown.getOrNull(index) ?: return
         if (!editorAllowsSuggestions() || !suggestOn || !LearningData.validWord(pick) || !SuggestionSafety.allows(pick) || !ic.getSelectedText(0).isNullOrEmpty()) return
-        lastSpaceAt = 0
+        firstSpace = null
         val word = currentWord()
         val before = ic.getTextBeforeCursor(160, 0)?.toString().orEmpty().dropLast(word.length)
         // Consume the displayed choice once; a repeated accessibility/touch action cannot learn it twice.
         shown = emptyList()
         ++lmJob
-        if (learningAllowed) { reloadLearnedIfChanged(); engine?.noteTyped(pick, previousWord(before), selected = true) }
+        if (learningAllowed) {
+            reloadLearnedIfChanged()
+            engine?.let { it.noteTyped(pick, previousWordForLearning(it, before), selected = true) }
+        }
         if (word.isEmpty()) { // a next-word suggestion: just add it
             ic.commitText("$pick ", 1)
             undo = null
@@ -630,7 +763,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     override fun onMove(dx: Int, dy: Int, select: Boolean) {
         if ((dx != 0 || dy != 0) && (voicePhase != KeyboardView.VoiceState.IDLE)) cancelVoice()
         if (select && (dx != 0 || dy != 0)) kb.cancelShiftHold()
-        if (dx != 0 || dy != 0) lastSpaceAt = 0
+        if (dx != 0 || dy != 0) clearTransientTypingEdits()
         if (kb.isCurrencyHeld()) { kb.trackpadVolume(dy); return } // the currency key (with the speaker) is held: the trackpad's up and down are the volume
         if (kb.pickerOpen()) { kb.pickerScroll(dx, dy); return } // with the symbol or emoji picker open the trackpad scrolls it
         val meta = if (select) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0

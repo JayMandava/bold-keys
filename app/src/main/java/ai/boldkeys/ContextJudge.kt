@@ -41,6 +41,7 @@ object ContextJudge {
 
     internal fun judgeCandidates(engine: SpellEngine, left: String, word: String, fixed: String?, endsClause: Boolean = false, score: (String, List<String>) -> FloatArray): String? {
         val w = word.lowercase()
+        if (Autofix.recognizesOnly(engine, w)) return null
         confusables[w]?.let { set ->
             if (endsClause) return null // "me too." "is that yours?": the model only sees what comes before, so a word that ends a clause is left alone
             val cands = listOf(w) + set.filter { it != w && SuggestionSafety.allows(it) }
