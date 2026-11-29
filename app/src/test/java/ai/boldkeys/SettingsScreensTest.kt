@@ -9,6 +9,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -144,5 +145,23 @@ class SettingsScreensTest {
         compose.onNodeWithContentDescription("Voice controls: show full instructions")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed"))
         assertEquals(false, Prefs.voiceTyping(activity.get()))
+    }
+
+    @Test fun modelDownloadGuidanceAppearsBeforeTheFirstModel() {
+        val note = "This may take a few minutes. Keep this screen open until it finishes."
+        val sections = listOf(
+            Triple("Context model", "Models", "Gemma 3 270M (compact)"),
+            Triple("Experimental", "Voice model", "Optional 32.2 MB multilingual Whisper Tiny Q5 model."),
+        )
+        for ((screen, heading, firstModel) in sections) {
+            open(screen)
+            val guidance = compose.onNodeWithText(note).performScrollTo().assertIsDisplayed()
+            val title = compose.onNodeWithText(heading).fetchSemanticsNode()
+            val model = compose.onNodeWithText(firstModel, substring = true).fetchSemanticsNode()
+            val message = guidance.fetchSemanticsNode()
+            assertTrue(title.positionInRoot.y < message.positionInRoot.y)
+            assertTrue(message.positionInRoot.y < model.positionInRoot.y)
+            compose.onNodeWithContentDescription("Back").performClick()
+        }
     }
 }
