@@ -108,6 +108,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import java.io.File
 
 internal const val APPEARANCE_TEST_IME_OPTION = "ai.boldkeys.appearance_test"
+private const val MODEL_DOWNLOAD_NOTE = "This may take a few minutes. Keep this screen open until it finishes."
 
 class SetupActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -784,6 +785,7 @@ private fun ContextContent(context: Context) {
                     )
                 }
             }
+            if (entries.any { !it.custom && !ContextModels.installed(it) }) Note(MODEL_DOWNLOAD_NOTE)
             Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 OutlinedButton(enabled = !importing, onClick = { picker.launch(arrayOf("*/*")) }) { Text(if (importing) "Importing…" else "Import a .gguf file") }
             }
@@ -984,6 +986,7 @@ private fun VoiceSettings(context: Context) {
                 if (busy) TextButton(onClick = { VoiceModel.cancel() }) { Text("Cancel download") }
                 if (installed && !busy) TextButton(onClick = { VoiceModel.delete(context); installed = false }) { Text("Delete model") }
             }
+            if (!installed) Note(MODEL_DOWNLOAD_NOTE)
             message?.let { Note(it) }
         }
         Section("Privacy") {
