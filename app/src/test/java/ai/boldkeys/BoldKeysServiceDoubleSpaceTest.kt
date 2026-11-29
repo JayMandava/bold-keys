@@ -29,6 +29,8 @@ class BoldKeysServiceDoubleSpaceTest {
         val deletions = mutableListOf<Pair<Int, Int>>()
         val keyEvents = mutableListOf<KeyEvent>()
         var reportsAbsoluteOffset = true
+        var acceptsDelete = true
+        var rejectedText: String? = null
 
         override fun getSurroundingText(beforeLength: Int, afterLength: Int, flags: Int): SurroundingText? {
             val buffer = editable ?: return null
@@ -45,7 +47,10 @@ class BoldKeysServiceDoubleSpaceTest {
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
             deletions += beforeLength to afterLength
-            return super.deleteSurroundingText(beforeLength, afterLength)
+            return acceptsDelete && super.deleteSurroundingText(beforeLength, afterLength)
+        }
+        override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
+            return text.toString() != rejectedText && super.commitText(text, newCursorPosition)
         }
         override fun sendKeyEvent(event: KeyEvent): Boolean {
             keyEvents += event
@@ -142,5 +147,57 @@ class BoldKeysServiceDoubleSpaceTest {
         space()
         assertEquals(":D ", text())
         assertEquals(emptyList<Pair<Int, Int>>(), connection.deletions)
+    }
+
+    @Test fun firstSpaceCannotBeReusedAtAnotherCursorPosition() {
+        service.onText("one two")
+        space()
+        Selection.setSelection(connection.editable, 4)
+        space()
+        assertEquals("one  two ", text())
+        assertEquals(emptyList<Pair<Int, Int>>(), connection.deletions)
+    }
+
+    @Test fun secondSpaceReplacesTheSelectionWithoutChangingThePreviousSpace() {
+        service.onText("one two")
+        Selection.setSelection(connection.editable, 4)
+        space()
+        Selection.setSelection(connection.editable, 5, 8)
+        space()
+        assertEquals("one   ", text())
+        assertEquals(emptyList<Pair<Int, Int>>(), connection.deletions)
+    }
+
+    @Test fun rejectedDoubleSpaceReplacementKeepsTheTwoSpaces() {
+        service.onText("one")
+        space()
+        connection.rejectedText = ". "
+        space()
+        assertEquals("one  ", text())
+    }
+
+    @Test fun rejectedEmoticonEditKeepsTheOriginalInput() {
+        ReflectionHelpers.setField(service, "emoticonsOn", true)
+        service.onText(":")
+        connection.acceptsDelete = false
+        service.onText(")")
+        assertEquals(":)", text())
+        connection.acceptsDelete = true
+        service.onDelete()
+        assertEquals(":", text())
+
+        connection.rejectedText = "🙂"
+        service.onText(")")
+        assertEquals(":)", text())
+        service.onDelete()
+        assertEquals(":", text())
+    }
+
+    @Test fun standaloneEnglishIWorksBeforeTheDictionaryIsReady() {
+        service.onText("i")
+        space()
+        assertEquals("I ", text())
+        service.onDelete()
+        assertEquals("i ", text())
     }
 }

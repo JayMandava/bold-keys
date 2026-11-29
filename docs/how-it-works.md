@@ -18,6 +18,8 @@ Autocorrect and the English standalone `I` rule share a word-boundary check. In 
 literally because it may start a domain or file name. Only the very next Space can complete a deferred prose correction, after
 rechecking the same editor, cursor and text. Typing another character, moving the cursor or switching fields cancels it.
 An editor that cannot report a reliable text range gets literal input rather than an automatic rewrite.
+The standalone `I` rule can run before the dictionary loads. Dictionary corrections start once the dictionary is ready.
+Double-space punctuation requires both Space presses to belong to the same editor and cursor position.
 
 Backspace immediately after a correction can restore the original text and punctuation once. The edit must still match the
 same editor, cursor and text. A selection, a move to an identical earlier word, or a later edit does not reuse that undo.
