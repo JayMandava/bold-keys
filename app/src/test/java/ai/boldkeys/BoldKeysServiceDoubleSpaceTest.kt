@@ -4,6 +4,7 @@ import android.text.Selection
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.SurroundingText
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
@@ -27,6 +28,21 @@ class BoldKeysServiceDoubleSpaceTest {
     private class RecordingConnection : BaseInputConnection(View(RuntimeEnvironment.getApplication()), true) {
         val deletions = mutableListOf<Pair<Int, Int>>()
         val keyEvents = mutableListOf<KeyEvent>()
+        var reportsAbsoluteOffset = true
+
+        override fun getSurroundingText(beforeLength: Int, afterLength: Int, flags: Int): SurroundingText? {
+            val buffer = editable ?: return null
+            val anchor = Selection.getSelectionStart(buffer)
+            val focus = Selection.getSelectionEnd(buffer)
+            if (anchor !in 0..buffer.length || focus !in 0..buffer.length) return null
+            val left = minOf(anchor, focus)
+            val right = maxOf(anchor, focus)
+            val start = maxOf(0, left - beforeLength)
+            val end = minOf(buffer.length, right + afterLength)
+            return SurroundingText(buffer.subSequence(start, end).toString(), left - start, right - start,
+                if (reportsAbsoluteOffset) start else -1)
+        }
+
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
             deletions += beforeLength to afterLength
             return super.deleteSurroundingText(beforeLength, afterLength)
@@ -117,5 +133,14 @@ class BoldKeysServiceDoubleSpaceTest {
         assertEquals("😀 ", text())
         space()
         assertEquals("😀. ", text())
+    }
+
+    @Test fun unknownEditorOffsetLeavesEmoticonLiteral() {
+        ReflectionHelpers.setField(service, "emoticonsOn", true)
+        connection.reportsAbsoluteOffset = false
+        service.onText(":D")
+        space()
+        assertEquals(":D ", text())
+        assertEquals(emptyList<Pair<Int, Int>>(), connection.deletions)
     }
 }
