@@ -13,6 +13,8 @@ import java.util.concurrent.Executors
 object VoiceModel {
     const val SHA256 = "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"
     const val URL_MODEL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/f281eb45af861ab5e5297d23694b7d46e090c02c/ggml-tiny-q5_1.bin"
+    private val progress = ModelTransferProgress()
+    internal val transfer = progress.state
     private val worker = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
     @Volatile var busy = false; private set
@@ -35,6 +37,7 @@ object VoiceModel {
     @Synchronized fun download(c: Context, done: (String) -> Unit) {
         if (busy) return
         busy = true; canceled = false
+        progress.start()
         val app = c.applicationContext
         worker.execute {
             val temp = File(directory(app), "download.part")
@@ -43,21 +46,25 @@ object VoiceModel {
                 val conn = URL(URL_MODEL).openConnection() as HttpURLConnection
                 connection = conn; conn.connectTimeout = 20_000; conn.readTimeout = 20_000
                 check(conn.responseCode == 200)
+                val expected = conn.contentLengthLong
+                progress.start(expected)
                 conn.inputStream.use { input -> temp.outputStream().use { output ->
                     val buf = ByteArray(65536); var total = 0L
                     while (true) {
                         check(!canceled)
                         val n = input.read(buf); if (n < 0) break
                         total += n; check(total <= 34_000_000); output.write(buf, 0, n)
+                        progress.update(total, expected)
                     }
                 } }
+                progress.verify()
                 check(!canceled && valid(temp))
                 synchronized(this) { check(!canceled); check(temp.renameTo(file(app))) }
                 "Model ready. Hold space to speak; release to transcribe and insert."
             } catch (_: Exception) {
                 if (canceled) "Download canceled." else "Could not download or verify the model. Please try again."
             } finally { temp.delete(); connection?.disconnect(); connection = null }
-            busy = false
+            synchronized(this) { busy = false; progress.clear() }
             ui.post { done(message) }
         }
     }

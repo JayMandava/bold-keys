@@ -23,7 +23,11 @@ internal object ParakeetRuntime {
     fun installed(context: Context) =
         runCatching { MODULE in SplitInstallManagerFactory.create(context.applicationContext).installedModules }.getOrDefault(false)
 
-    suspend fun install(context: Context, confirmation: ActivityResultLauncher<IntentSenderRequest>): Boolean {
+    suspend fun install(
+        context: Context,
+        confirmation: ActivityResultLauncher<IntentSenderRequest>,
+        onProgress: (Transfer) -> Unit,
+    ): Boolean {
         if (installed(context)) return true
         val manager = runCatching { SplitInstallManagerFactory.create(context.applicationContext) }.getOrNull() ?: return false
         return withTimeoutOrNull(10 * 60 * 1000L) {
@@ -39,6 +43,10 @@ internal object ParakeetRuntime {
                 fun observe(state: SplitInstallSessionState) {
                     if (state.sessionId() != session || !result.isActive) return
                     when (state.status()) {
+                        SplitInstallSessionStatus.DOWNLOADING ->
+                            onProgress(Transfer.Downloading(state.bytesDownloaded(), state.totalBytesToDownload()))
+                        SplitInstallSessionStatus.DOWNLOADED, SplitInstallSessionStatus.INSTALLING ->
+                            onProgress(Transfer.Verifying)
                         SplitInstallSessionStatus.INSTALLED -> finish(true)
                         SplitInstallSessionStatus.FAILED, SplitInstallSessionStatus.CANCELED -> finish(false)
                         SplitInstallSessionStatus.REQUIRES_USER_CONFIRMATION -> if (!asked) {

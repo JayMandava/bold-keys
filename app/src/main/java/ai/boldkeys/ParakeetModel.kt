@@ -19,6 +19,9 @@ internal object ParakeetModel {
         Artifact("joiner.int8.onnx", 1411403, "bf7dff69e9f2cdbe9943d70da358f38b361c115ba0105bae7e908e0d6ec782f6"),
         Artifact("tokens.txt", 9953, "450e56bd2f036fe5b6aa821865838cc5aa9d8b0106134ce9a9ba0664abe6cd10"),
     )
+    private val modelBytes = artifacts.sumOf { it.bytes }
+    private val progress = ModelTransferProgress()
+    val transfer = progress.state
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile var busy = false
         private set
@@ -62,12 +65,18 @@ internal object ParakeetModel {
         val app = context.applicationContext
         busy = true
         canceled = false
+        progress.start(modelBytes)
         worker.execute {
             val destination = directory(app)
             val stage = File(app.noBackupFilesDir, "parakeet-110m-int8.part")
             val message = try {
                 check(stage.deleteRecursively() && stage.mkdirs())
-                for (item in artifacts) fetch(item, File(stage, item.name))
+                var completed = 0L
+                for (item in artifacts) {
+                    fetch(item, File(stage, item.name)) { progress.update(completed + it, modelBytes) }
+                    completed += item.bytes
+                }
+                progress.verify()
                 check(valid(stage))
                 synchronized(this) {
                     check(!canceled && destination.deleteRecursively() && stage.renameTo(destination))
@@ -77,13 +86,13 @@ internal object ParakeetModel {
                 if (canceled) "Parakeet download canceled." else "Could not download or verify Parakeet. Please try again."
             } finally {
                 stage.deleteRecursively()
-                synchronized(this) { busy = false }
+                synchronized(this) { busy = false; progress.clear() }
             }
             Handler(Looper.getMainLooper()).post { done(message) }
         }
     }
 
-    private fun fetch(item: Artifact, file: File) {
+    private fun fetch(item: Artifact, file: File, onProgress: (Long) -> Unit) {
         check(!canceled)
         val conn = URL(SOURCE + item.name).openConnection() as HttpsURLConnection
         connection = conn
@@ -102,6 +111,7 @@ internal object ParakeetModel {
                         total += count
                         check(total <= item.bytes)
                         output.write(buffer, 0, count)
+                        onProgress(total)
                     }
                     check(total == item.bytes)
                 }
