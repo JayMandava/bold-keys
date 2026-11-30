@@ -59,14 +59,19 @@ class BundleChecks(unittest.TestCase):
             tool.write_bytes(b'public-fixture')
             path = directory / 'bundle.aab'
             config = json.dumps({'optimizations': {'uncompressNativeLibraries': {'alignment': 'PAGE_ALIGNMENT_16K'}}})
-            for variant in ['valid', 'wrong-abi', 'extra-module', 'signature', 'bad-elf', 'missing-voice']:
+            for variant in ['valid', 'wrong-abi', 'extra-module', 'signature', 'bad-elf', 'missing-voice', 'missing-parakeet', 'extra-library']:
                 with zipfile.ZipFile(path, 'w') as archive:
                     archive.writestr('base/manifest/AndroidManifest.xml', b'protobuf-fixture')
-                    for name in ['libcontextlm.so', 'libvoice.so', 'libandroidx.graphics.path.so']:
+                    for name in ['libcontextlm.so', 'libvoice.so', 'libandroidx.graphics.path.so',
+                                 'libparakeet.so', 'libsherpa-onnx-c-api.so', 'libonnxruntime.so']:
+                        if variant == 'missing-parakeet' and name == 'libparakeet.so':
+                            continue
                         if variant == 'missing-voice' and name == 'libvoice.so':
                             continue
                         abi = 'x86_64' if variant == 'wrong-abi' else 'arm64-v8a'
                         archive.writestr(f'base/lib/{abi}/{name}', elf(4096 if variant == 'bad-elf' else 16384))
+                    if variant == 'extra-library':
+                        archive.writestr('base/lib/arm64-v8a/libextra.so', elf())
                     if variant == 'extra-module':
                         archive.writestr('extra/manifest/AndroidManifest.xml', b'fixture')
                     if variant == 'signature':

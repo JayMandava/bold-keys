@@ -22,3 +22,8 @@ Licenses & credits. Application code licensing does not replace data/font/model
 terms. Verified dictionary reconstruction, replacement-data grants and remaining
 quality/distribution reviews are documented in docs/THIRD_PARTY_REVIEW.md and
 docs/PREDICTION_DATA_REVIEW.md. These notices do not replace third-party terms.
+
+Experimental Parakeet for English:
+- NVIDIA NeMo and Suno, Parakeet TDT-CTC 110M (CC BY 4.0): https://huggingface.co/nvidia/parakeet-tdt_ctc-110m
+- sherpa-onnx exported its transducer head to ONNX and quantized it to INT8. Bold Keys downloads the pinned export separately. No model weights are distributed in the APK or bundle.
+- sherpa-onnx 2.0.3 (Apache 2.0) and ONNX Runtime 1.28.2 (MIT) licenses and notices are in app/src/main/assets/licenses.

@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class VoiceCapture(private val context: Context, private val language: String,
     private val state: (Phase) -> Unit, private val finished: (String?, String?) -> Unit) {
     enum class Phase { RECORDING, TRANSCRIBING }
+    private val useParakeet = Parakeet.enabled(context, language)
+    private val session = if (useParakeet) Parakeet.current() else -1L
     private val stop = AtomicBoolean(false)
     private val canceled = AtomicBoolean(false)
     private val ui = Handler(Looper.getMainLooper())
@@ -36,10 +38,12 @@ internal class VoiceCapture(private val context: Context, private val language: 
                 val record = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(buffer, 8192))
                 recorder = record
+                var preload: java.util.concurrent.Future<Boolean>? = null
                 try {
                     check(record.state == AudioRecord.STATE_INITIALIZED && !canceled.get())
                     record.startRecording()
                     check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+                    if (useParakeet) preload = Parakeet.prepare(context, session)
                     ui.post { if (!canceled.get()) state(Phase.RECORDING) }
                     while (!stop.get() && count < audio.size) {
                         val n = record.read(shorts, 0, minOf(shorts.size, audio.size - count))
@@ -55,15 +59,20 @@ internal class VoiceCapture(private val context: Context, private val language: 
                     error = "No speech captured. Please try again."
                 } else {
                     ui.post { if (!canceled.get()) state(Phase.TRANSCRIBING) }
-                    check(VoiceModel.valid(VoiceModel.file(context)))
-                    val local = Whisper.load(VoiceModel.file(context).absolutePath)
-                    check(local != null)
-                    model = local
-                    try {
-                        if (canceled.get()) local.cancel()
+                    if (preload?.get() == true && !canceled.get()) {
                         val pcm = audio.copyOf(count)
-                        try { result = local.transcribe(pcm, language) } finally { pcm.fill(0f) }
-                    } finally { local.close(); model = null }
+                        try { result = Parakeet.decode(session, pcm, canceled) } finally { pcm.fill(0f) }
+                    } else if (!canceled.get()) {
+                        check(VoiceModel.valid(VoiceModel.file(context)))
+                        val local = Whisper.load(VoiceModel.file(context).absolutePath)
+                        check(local != null)
+                        model = local
+                        try {
+                            if (canceled.get()) local.cancel()
+                            val pcm = audio.copyOf(count)
+                            try { result = local.transcribe(pcm, language) } finally { pcm.fill(0f) }
+                        } finally { local.close(); model = null }
+                    }
                     if (result.isNullOrBlank()) error = "No transcript available. Please try again."
                 }
             } catch (_: Exception) { if (!canceled.get()) error = "Voice typing could not start or transcribe. Check microphone access and the model in Experimental." }
