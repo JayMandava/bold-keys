@@ -27,6 +27,7 @@ jobs:
           git rev-parse HEAD > qa-artifacts/source-commit.txt
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1' </dev/null
       - name: Test and lint exact source and build emulator variant
+        shell: bash
         run: |
           python3 -m unittest discover -s tests -p 'test_release_workflow.py' -v
           ./gradlew --no-daemon --max-workers=2 -PunsignedRelease=true -Pkotlin.compiler.execution.strategy=in-process testDebugUnitTest testReleaseUnitTest lintDebug lintRelease assembleDebug 2>&1 | tee qa-artifacts/android-build.log
