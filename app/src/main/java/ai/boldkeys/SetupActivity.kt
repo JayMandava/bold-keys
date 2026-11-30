@@ -679,7 +679,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.aboutItems(context: C
         val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "" }
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Section("Privacy") {
-                ExpandableHelp("Privacy details", "Typed text, learning and context inference stay on this phone. Voice audio is discarded after use. Optional downloads contact Hugging Face and delivery providers with your IP address and requested model; no audio or typed text is attached.", "Experimental voice typing records only while activated and transcribes locally with Whisper; audio is held in memory and discarded after transcription or cancellation, with no online fallback. Typing, learning and context-model inference happen on this phone; typed text is not sent to a server, and learned words stay in this app's private storage. Model downloads contact Hugging Face over HTTPS only when you tap Download. Android's emoji support may request a font from a system provider. Opening the privacy policy or a Speed-key link hands that link to another app, which may use the internet. Importing a model uses a document provider that may be cloud-backed. When an editor requests no personalized learning, the keyboard does not update learned words, word preferences, word pairs or emoji history/tone preferences; password, email and web-address fields also do not update these records.")
+                ExpandableHelp("Privacy details", "Typed text, learning and context inference stay on this phone. Voice audio is discarded after use. Optional downloads contact Hugging Face and delivery providers with your IP address and requested model; no audio or typed text is attached.", "Experimental voice typing records only while activated and transcribes locally with Whisper or opt-in English Parakeet; audio is held in memory and discarded after transcription or cancellation, with no online fallback. Typing, learning and context-model inference happen on this phone; typed text is not sent to a server, and learned words stay in this app's private storage. Model downloads contact Hugging Face over HTTPS only when you tap Download. Android's emoji support may request a font from a system provider. Opening the privacy policy or a Speed-key link hands that link to another app, which may use the internet. Importing a model uses a document provider that may be cloud-backed. When an editor requests no personalized learning, the keyboard does not update learned words, word preferences, word pairs or emoji history/tone preferences; password, email and web-address fields also do not update these records.")
                 SettingsLink(onClick = {
                     try { context.startActivity(Intent(Intent.ACTION_VIEW, "https://jay-mandava-dev.web.app/privacy.html".toUri())) }
                     catch (_: ActivityNotFoundException) { Toast.makeText(context, "No browser is available to open the privacy policy.", Toast.LENGTH_LONG).show() }
@@ -705,13 +705,25 @@ private fun androidx.compose.foundation.lazy.LazyListScope.licenseItems(context:
         "llama.cpp / ggml — MIT" to "llama-MIT.txt",
         "whisper.cpp / ggml — MIT" to "whisper-MIT.txt",
         "Whisper model — MIT" to "Whisper-model-MIT.txt",
+        "Parakeet model — CC BY 4.0" to "Parakeet-CC-BY-4.0.txt",
+        "sherpa-onnx — Apache 2.0" to "Sherpa-notices.txt",
+        "ONNX Runtime — MIT" to "ONNX-Runtime-MIT.txt",
+        "ONNX Runtime third-party notices" to "ONNX-Runtime-ThirdPartyNotices.txt",
         "AndroidX graphics path notices" to "graphics-path-NOTICE.txt",
         "Kotlin runtime third-party notices" to "Kotlin-runtime-NOTICES.txt",
         "Common Voice data — CC0" to "CommonVoice-CC0.txt",
         "Word dictionaries — CC BY-SA 4.0" to "CC-BY-SA-4.0.txt",
     )
     files.forEach { (title, file) ->
-        item(key = file) {
+        if (file == "ONNX-Runtime-ThirdPartyNotices.txt") {
+            val chunks = context.assets.open("licenses/$file").bufferedReader().useLines { lines ->
+                lines.chunked(100).map { it.joinToString("\n") }.toList()
+            }
+            items(chunks.size, key = { "$file:$it" }) { index ->
+                if (index == 0) Section(title) { SelectionContainer { Note(chunks[index]) } }
+                else SelectionContainer { Note(chunks[index]) }
+            }
+        } else item(key = file) {
             val text = remember(file) { context.assets.open("licenses/$file").bufferedReader().use { it.readText() } }
             Section(title) { SelectionContainer { Note(text) } }
         }
@@ -987,7 +999,7 @@ private fun VoiceSettings(context: Context) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Section("Enable experimental voice typing") {
-            SwitchRow("Enable voice typing", "Off by default. Uses Whisper Tiny on this device; accuracy and speed are still being tested.", enabled) { want ->
+            SwitchRow("Enable voice typing", "Off by default. Whisper Tiny is the default; Parakeet is optional for English.", enabled) { want ->
                 if (!want) { enabled = false; Prefs.put(context, "voiceTyping", false) }
                 else permission.launch(android.Manifest.permission.RECORD_AUDIO)
             }
@@ -1006,8 +1018,9 @@ private fun VoiceSettings(context: Context) {
             }
             message?.let { Note(it) }
         }
+        ParakeetSettings(context, enabled)
         Section("Privacy") {
-            Note("Only the model download contacts Hugging Face and its delivery providers over HTTPS; they can see your IP address and the requested model. No audio or typed text is included. The model is optional and MIT licensed.")
+            Note("Only the model download contacts Hugging Face and its delivery providers over HTTPS. They can see your IP address and the requested model. No audio or typed text is included.")
         }
         Section("Optional instructions") {
             ExpandableHelp("Voice controls", "Hold Space to speak; release to transcribe and insert.", "The spacebar glows green while recording and slowly flashes while transcribing. Slide off Space to discard before releasing; typing or leaving the editor discards unfinished voice input. Nothing is sent automatically. The keyboard language selects English, French or German recognition.")
@@ -1017,5 +1030,44 @@ private fun VoiceSettings(context: Context) {
             Note("If Android no longer shows a permission prompt, allow Microphone in the app's Android settings.")
             SettingsLink(onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())) }) { Text("Open Android app settings") }
         }
+    }
+}
+
+@Composable
+private fun ParakeetSettings(context: Context, voiceEnabled: Boolean) {
+    var installed by remember { mutableStateOf(ParakeetModel.installed(context)) }
+    var busy by remember { mutableStateOf(ParakeetModel.busy) }
+    var enabled by remember { mutableStateOf(Parakeet.enabled(context, "en")) }
+    var message by remember { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(busy) {
+        while (ParakeetModel.busy) kotlinx.coroutines.delay(500)
+        busy = false
+        installed = ParakeetModel.installed(context)
+    }
+    Section("Parakeet for English") {
+        Note("Optional 137 MB download. Parakeet stays ready until the keyboard closes. French and German still use Whisper.")
+        if (installed) SwitchRow("Use Parakeet for English", "Off by default. Uses only this device.", enabled) { want ->
+            enabled = want
+            Prefs.put(context, Parakeet.PREF, want)
+        }
+        FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = voiceEnabled && !busy && !installed, onClick = {
+                busy = true
+                message = "Downloading and verifying Parakeet…"
+                ParakeetModel.download(context) { result ->
+                    message = result
+                    busy = false
+                    installed = ParakeetModel.installed(context)
+                }
+            }) { Text(if (installed) "Parakeet installed" else "Download Parakeet") }
+            if (busy) TextButton(onClick = { ParakeetModel.cancel() }) { Text("Cancel Parakeet download") }
+            if (installed && !busy) TextButton(onClick = {
+                val removed = ParakeetModel.delete(context)
+                installed = ParakeetModel.installed(context)
+                enabled = false
+                message = if (removed) "Parakeet removed." else "Could not remove Parakeet."
+            }) { Text("Delete Parakeet") }
+        }
+        message?.let { Note(it) }
     }
 }

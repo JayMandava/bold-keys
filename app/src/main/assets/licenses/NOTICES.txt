@@ -115,3 +115,11 @@ https://github.com/openai/whisper ; conversion:
 https://huggingface.co/ggerganov/whisper.cpp/blob/f281eb45af861ab5e5297d23694b7d46e090c02c/ggml-tiny-q5_1.bin
 SHA-256: 818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7
 The complete whisper.cpp and OpenAI model MIT notices are included offline.
+
+Parakeet TDT-CTC 110M (English) by NVIDIA NeMo and Suno, Creative Commons Attribution 4.0 International.
+Original: https://huggingface.co/nvidia/parakeet-tdt_ctc-110m
+Changes by sherpa-onnx: transducer head exported to ONNX and quantized to INT8.
+Export: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2
+Bold Keys downloads the byte-identical files from a pinned mirror only after the user requests the download. No model weights are included in the app.
+sherpa-onnx 2.0.3 (Apache 2.0) and ONNX Runtime 1.28.2 (MIT) credits and license terms are included.
+The Android ONNX Runtime build identifies source https://github.com/csukuangfj/onnxruntime/tree/33ca962.

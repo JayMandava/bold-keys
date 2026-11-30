@@ -70,7 +70,13 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
 
     private val preferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
-            "voiceTyping" -> ui.post { if (!Prefs.voiceTyping(this)) cancelVoice() else updateVoice() }
+            "voiceTyping", Parakeet.PREF, "language", "layout" -> ui.post {
+                if (!Prefs.voiceTyping(this) || key != "voiceTyping") {
+                    cancelVoice()
+                    Parakeet.evict()
+                }
+                updateVoice()
+            }
             Prefs.THEME -> if (isInputViewShown && ::kb.isInitialized && ::bar.isInitialized) applyKeyboardAppearance()
             Prefs.BACKLIGHT_MODE, Prefs.BACKLIGHT_LEVEL,
             Prefs.BACKLIGHT_COLOR, Prefs.OCEAN_DRIVE_BACKLIGHT_COLOR ->
@@ -83,7 +89,8 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     private var voicePhase = KeyboardView.VoiceState.IDLE
     private var voiceAnchor: VoiceEditorAnchor? = null
 
-    private fun voiceReady() = voiceEditor && Prefs.voiceTyping(this) && VoiceModel.installed(this) &&
+    private fun voiceReady() = voiceEditor && Prefs.voiceTyping(this) &&
+        (VoiceModel.installed(this) || Parakeet.enabled(this, Prefs.language(this))) &&
         checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
     private fun updateVoice() {
         if (!::kb.isInitialized) return
@@ -177,7 +184,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
         }
     }
 
-    override fun onDestroy() { getSharedPreferences("bk", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(preferenceListener); cancelVoice(); saveLearned(); lmWorker.execute { lm?.close(); lm = null }; super.onDestroy() }
+    override fun onDestroy() { Parakeet.evict(); getSharedPreferences("bk", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(preferenceListener); cancelVoice(); saveLearned(); lmWorker.execute { lm?.close(); lm = null }; super.onDestroy() }
 
     /** Loads the chosen model when the setting is on (and one is installed), and lets go of it when it is off or changed. */
     private fun syncContextModel() {
@@ -373,7 +380,21 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     }
 
     override fun onFinishInputView(finishingInput: Boolean) { clearTransientTypingEdits(); inlineAutofill?.clear(); cancelVoice(); super.onFinishInputView(finishingInput) }
-    override fun onWindowHidden() { clearTransientTypingEdits(); inlineAutofill?.clear(); cancelVoice(); super.onWindowHidden() }
+    override fun onWindowHidden() {
+        clearTransientTypingEdits()
+        inlineAutofill?.clear()
+        cancelVoice()
+        Parakeet.evict()
+        super.onWindowHidden()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            cancelVoice()
+            Parakeet.evict()
+        }
+    }
     override fun onFinishInput() {
         clearTransientTypingEdits()
         inlineAutofill?.clear()
