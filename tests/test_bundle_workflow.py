@@ -20,6 +20,8 @@ import bundle
 SHA = 'a' * 40
 MANIFEST = '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ai.boldkeys" android:versionCode="10" android:versionName="0.6.2"><uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36"/><application/></manifest>'
 
+RUNTIME = '<manifest xmlns:dist="http://schemas.android.com/apk/distribution" split="parakeet_runtime"><dist:module><dist:delivery><dist:on-demand/></dist:delivery><dist:fusing dist:include="false"/></dist:module></manifest>'
+
 
 def elf(alignment=16384, machine=183):
     value = bytearray(120)
@@ -46,6 +48,13 @@ class BundleChecks(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 bundle.verify_manifest(MANIFEST.replace(old, new), '0.6.2', 10)
 
+    def test_runtime_manifest_requires_on_demand_nonfused_delivery(self):
+        bundle.verify_runtime_manifest(RUNTIME)
+        for old, new in [('parakeet_runtime', 'wrong_split'), ('on-demand', 'install-time'),
+                         ('include="false"', 'include="true"')]:
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                bundle.verify_runtime_manifest(RUNTIME.replace(old, new))
+
     def test_elf_requires_arm64_and_16k_load_alignment(self):
         bundle.elf_16k(elf())
         for data in [b'not-elf', elf(4096), elf(20000), elf(machine=62), elf()[:80]]:
@@ -59,9 +68,10 @@ class BundleChecks(unittest.TestCase):
             tool.write_bytes(b'public-fixture')
             path = directory / 'bundle.aab'
             config = json.dumps({'optimizations': {'uncompressNativeLibraries': {'alignment': 'PAGE_ALIGNMENT_16K'}}})
-            for variant in ['valid', 'wrong-abi', 'extra-module', 'signature', 'bad-elf', 'missing-voice', 'missing-parakeet', 'extra-library']:
+            for variant in ['valid', 'wrong-abi', 'extra-module', 'signature', 'bad-elf', 'missing-voice', 'missing-parakeet', 'runtime-in-base', 'extra-library']:
                 with zipfile.ZipFile(path, 'w') as archive:
                     archive.writestr('base/manifest/AndroidManifest.xml', b'protobuf-fixture')
+                    archive.writestr('parakeet_runtime/manifest/AndroidManifest.xml', b'protobuf-fixture')
                     for name in ['libcontextlm.so', 'libvoice.so', 'libandroidx.graphics.path.so',
                                  'libparakeet.so', 'libsherpa-onnx-c-api.so', 'libonnxruntime.so']:
                         if variant == 'missing-parakeet' and name == 'libparakeet.so':
@@ -69,14 +79,15 @@ class BundleChecks(unittest.TestCase):
                         if variant == 'missing-voice' and name == 'libvoice.so':
                             continue
                         abi = 'x86_64' if variant == 'wrong-abi' else 'arm64-v8a'
-                        archive.writestr(f'base/lib/{abi}/{name}', elf(4096 if variant == 'bad-elf' else 16384))
+                        module = 'parakeet_runtime' if name in {'libparakeet.so', 'libsherpa-onnx-c-api.so', 'libonnxruntime.so'} and variant != 'runtime-in-base' else 'base'
+                        archive.writestr(f'{module}/lib/{abi}/{name}', elf(4096 if variant == 'bad-elf' else 16384))
                     if variant == 'extra-library':
                         archive.writestr('base/lib/arm64-v8a/libextra.so', elf())
                     if variant == 'extra-module':
                         archive.writestr('extra/manifest/AndroidManifest.xml', b'fixture')
                     if variant == 'signature':
                         archive.writestr('META-INF/FIXTURE.SF', b'not-a-signature')
-                with patch.dict(os.environ, {'BUNDLETOOL_JAR': str(tool)}), patch.object(bundle.release, 'sha', return_value=bundle.BUNDLETOOL_SHA256), patch.object(bundle, 'run', side_effect=['validated', MANIFEST, config, 'unsigned']) as run, patch.object(bundle.data_pipeline, 'verify_archive'):
+                with patch.dict(os.environ, {'BUNDLETOOL_JAR': str(tool)}), patch.object(bundle.release, 'sha', return_value=bundle.BUNDLETOOL_SHA256), patch.object(bundle, 'run', side_effect=['validated', MANIFEST, RUNTIME, config, 'unsigned']) as run, patch.object(bundle.data_pipeline, 'verify_archive'):
                     if variant == 'valid':
                         bundle.verify_bundle(path, '0.6.2', 10, False)
                         self.assertEqual(run.call_args.args[-1], bundle.release.CERT)
@@ -138,6 +149,7 @@ class BundleChecks(unittest.TestCase):
             self.assertNotIn(forbidden, text)
         self.assertIn("github.ref == 'refs/heads/main'", text)
         self.assertIn('environment: production-release', text)
+        self.assertIn('-PplayFeatureDelivery=true', text)
         self.assertIn('group: bold-keys-production-release', text)
         self.assertEqual(text.count('retention-days: 1'), 2)
         self.assertEqual(text.count('digest-mismatch: error'), 1)

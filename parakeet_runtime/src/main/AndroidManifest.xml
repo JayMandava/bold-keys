@@ -1,0 +1,6 @@
+<manifest xmlns:dist="http://schemas.android.com/apk/distribution">
+    <dist:module dist:title="@string/parakeet_runtime_title">
+        <dist:delivery><dist:on-demand /></dist:delivery>
+        <dist:fusing dist:include="false" />
+    </dist:module>
+</manifest>

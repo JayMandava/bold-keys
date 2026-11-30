@@ -15,8 +15,10 @@ import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.net.toUri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
@@ -85,6 +87,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -107,6 +110,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 internal const val APPEARANCE_TEST_IME_OPTION = "ai.boldkeys.appearance_test"
 
@@ -1035,38 +1041,81 @@ private fun VoiceSettings(context: Context) {
 
 @Composable
 private fun ParakeetSettings(context: Context, voiceEnabled: Boolean) {
-    var installed by remember { mutableStateOf(ParakeetModel.installed(context)) }
-    var busy by remember { mutableStateOf(ParakeetModel.busy) }
+    fun ready() = ParakeetRuntime.installed(context) && ParakeetModel.installed(context)
+
+    var installed by remember { mutableStateOf(ready()) }
+    var modelBusy by remember { mutableStateOf(ParakeetModel.busy) }
+    var runtimeJob by remember { mutableStateOf<Job?>(null) }
     var enabled by remember { mutableStateOf(Parakeet.enabled(context, "en")) }
     var message by remember { mutableStateOf<String?>(null) }
-    androidx.compose.runtime.LaunchedEffect(busy) {
-        while (ParakeetModel.busy) kotlinx.coroutines.delay(500)
-        busy = false
-        installed = ParakeetModel.installed(context)
+    val scope = rememberCoroutineScope()
+    val confirmation = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (result.resultCode != android.app.Activity.RESULT_OK) {
+            runtimeJob?.cancel()
+            message = "Parakeet download canceled."
+        }
     }
+    androidx.compose.runtime.LaunchedEffect(modelBusy) {
+        if (modelBusy) {
+            while (ParakeetModel.busy) kotlinx.coroutines.delay(500)
+            modelBusy = false
+            installed = ready()
+            enabled = Parakeet.enabled(context, "en")
+        }
+    }
+    val busy = runtimeJob?.isActive == true || modelBusy
     Section("Parakeet for English") {
-        Note("Optional 137 MB download. Parakeet stays ready until the keyboard closes. French and German still use Whisper.")
+        Note("${ParakeetRuntime.details} Parakeet stays ready until the keyboard closes. French and German still use Whisper.")
         if (installed) SwitchRow("Use Parakeet for English", "Off by default. Uses only this device.", enabled) { want ->
             enabled = want
             Prefs.put(context, Parakeet.PREF, want)
         }
         FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = voiceEnabled && !busy && !installed, onClick = {
-                busy = true
-                message = "Downloading and verifying Parakeet…"
-                ParakeetModel.download(context) { result ->
-                    message = result
-                    busy = false
-                    installed = ParakeetModel.installed(context)
+                runtimeJob = scope.launch {
+                    try {
+                        if (!ParakeetRuntime.installed(context)) {
+                            message = "Downloading the Parakeet engine from Google Play…"
+                            if (!ParakeetRuntime.install(context, confirmation)) {
+                                message = "Could not install the Parakeet engine. Please try again."
+                                return@launch
+                            }
+                        }
+                        if (ParakeetModel.installed(context)) {
+                            installed = ready()
+                            enabled = Parakeet.enabled(context, "en")
+                            message = "Parakeet is ready."
+                        } else {
+                            modelBusy = true
+                            message = "Downloading and verifying the Parakeet model…"
+                            ParakeetModel.download(context) { result ->
+                                message = result
+                                modelBusy = false
+                                installed = ready()
+                                enabled = Parakeet.enabled(context, "en")
+                            }
+                        }
+                    } catch (canceled: CancellationException) {
+                        throw canceled
+                    } catch (_: RuntimeException) {
+                        modelBusy = false
+                        message = "Could not start the Parakeet download. Please try again."
+                    } finally {
+                        runtimeJob = null
+                    }
                 }
             }) { Text(if (installed) "Parakeet installed" else "Download Parakeet") }
-            if (busy) TextButton(onClick = { ParakeetModel.cancel() }) { Text("Cancel Parakeet download") }
-            if (installed && !busy) TextButton(onClick = {
+            if (busy) TextButton(onClick = {
+                runtimeJob?.cancel()
+                if (modelBusy) ParakeetModel.cancel()
+                message = "Parakeet download canceled."
+            }) { Text("Cancel Parakeet download") }
+            if (ParakeetModel.installed(context) && !busy) TextButton(onClick = {
                 val removed = ParakeetModel.delete(context)
-                installed = ParakeetModel.installed(context)
+                installed = ready()
                 enabled = false
-                message = if (removed) "Parakeet removed." else "Could not remove Parakeet."
-            }) { Text("Delete Parakeet") }
+                message = if (removed) "Parakeet model removed." else "Could not remove the Parakeet model."
+            }) { Text("Delete Parakeet model") }
         }
         message?.let { Note(it) }
     }

@@ -64,7 +64,7 @@ jobs:
       - name: Verify pinned prediction and dictionary data
         run: python3 -m unittest discover -s tests -p 'test_prediction_data.py' -v
       - name: Test, lint and build unsigned production bundle
-        run: ./gradlew --no-daemon --max-workers=4 -PunsignedRelease=true testReleaseUnitTest lintRelease bundleRelease
+        run: ./gradlew --no-daemon --max-workers=4 -PunsignedRelease=true -PplayFeatureDelivery=true testReleaseUnitTest lintRelease bundleRelease
       - name: Verify unsigned bundle and provenance
         id: prepare
         env:

@@ -14,3 +14,6 @@ dependencyResolutionManagement {
 }
 rootProject.name = "bold-keys"
 include(":app")
+if (providers.gradleProperty("playFeatureDelivery").orElse("false").get().toBooleanStrict()) {
+    include(":parakeet_runtime")
+}
