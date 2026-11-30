@@ -5,6 +5,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -155,7 +156,9 @@ class SettingsScreensTest {
         )
         for ((screen, heading, firstModel) in sections) {
             open(screen)
-            val guidance = compose.onNodeWithText(note).performScrollTo().assertIsDisplayed()
+            val notes = compose.onAllNodesWithText(note)
+            notes.assertCountEquals(if (screen == "Experimental") 2 else 1)
+            val guidance = notes[0].performScrollTo().assertIsDisplayed()
             val title = compose.onNodeWithText(heading).fetchSemanticsNode()
             val model = compose.onNodeWithText(firstModel, substring = true).fetchSemanticsNode()
             val message = guidance.fetchSemanticsNode()
@@ -163,5 +166,30 @@ class SettingsScreensTest {
             assertTrue(message.positionInRoot.y < model.positionInRoot.y)
             compose.onNodeWithContentDescription("Back").performClick()
         }
+    }
+
+    @Test fun parakeetGuidanceAppearsBeforeItsDownloadButton() {
+        open("Experimental")
+        val note = "This may take a few minutes. Keep this screen open until it finishes."
+        val guidance = compose.onAllNodesWithText(note)[1].performScrollTo().assertIsDisplayed()
+        val title = compose.onNodeWithText("Parakeet for English").fetchSemanticsNode()
+        val button = compose.onNodeWithText("Download Parakeet").fetchSemanticsNode()
+        val message = guidance.fetchSemanticsNode()
+        assertTrue(title.positionInRoot.y < message.positionInRoot.y)
+        assertTrue(message.positionInRoot.y < button.positionInRoot.y)
+    }
+
+    @Test fun voiceDownloadProgressExposesKnownAndUnknownTotals() {
+        val transfer = androidx.compose.runtime.mutableStateOf<Transfer>(Transfer.Downloading(10_000_000, 20_000_000))
+        activity.get().setContent { MaterialTheme { VoiceDownloadProgress(transfer.value, "Checking the download…") } }
+        compose.onNodeWithText("10 MB of 20 MB").assertIsDisplayed()
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(.5f, 0f..1f)))
+            .assertIsDisplayed()
+        compose.runOnIdle { transfer.value = Transfer.Downloading(10_000_000, -1) }
+        compose.onNodeWithText("10 MB downloaded").assertIsDisplayed()
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate))
+            .assertIsDisplayed()
+        compose.runOnIdle { transfer.value = Transfer.Verifying }
+        compose.onNodeWithText("Checking the download…").assertIsDisplayed()
     }
 }

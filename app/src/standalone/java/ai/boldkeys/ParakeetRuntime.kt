@@ -12,7 +12,11 @@ internal object ParakeetRuntime {
 
     fun installed(context: Context) = true
 
-    suspend fun install(context: Context, confirmation: ActivityResultLauncher<IntentSenderRequest>) = true
+    suspend fun install(
+        context: Context,
+        confirmation: ActivityResultLauncher<IntentSenderRequest>,
+        onProgress: (Transfer) -> Unit,
+    ) = true
 
     fun load(context: Context) = runCatching { System.loadLibrary("parakeet") }.isSuccess
 }

@@ -62,6 +62,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialShapes
@@ -83,6 +84,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -111,6 +113,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -989,14 +992,27 @@ internal fun ShortcutDialog(context: Context, letter: Char, current: Shortcut?, 
 
 
 @Composable
+internal fun VoiceDownloadProgress(transfer: Transfer, verifying: String) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val downloading = transfer as? Transfer.Downloading
+        val fraction = downloading?.let { downloadFraction(it.done, it.total) }
+        if (fraction == null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+        if (downloading != null) {
+            SettingsDescription(if (fraction == null) "${human(downloading.done)} downloaded" else "${human(downloading.done)} of ${human(downloading.total)}")
+        } else SettingsDescription(verifying)
+    }
+}
+
+@Composable
 private fun VoiceSettings(context: Context) {
     var enabled by remember { mutableStateOf(Prefs.voiceTyping(context)) }
     var message by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(VoiceModel.busy) }
+    val transfer by VoiceModel.transfer.collectAsState()
+    val busy = transfer != null
     var installed by remember { mutableStateOf(VoiceModel.installed(context)) }
     androidx.compose.runtime.LaunchedEffect(busy) {
-        while (VoiceModel.busy) { kotlinx.coroutines.delay(500) }
-        busy = false; installed = VoiceModel.installed(context)
+        if (!busy) installed = VoiceModel.installed(context)
     }
     val permission = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
@@ -1016,12 +1032,13 @@ private fun VoiceSettings(context: Context) {
             Note("Optional 32.2 MB multilingual Whisper Tiny Q5 model. Recordings are limited to 30 seconds.")
             FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = enabled && !busy && !installed, onClick = {
-                    busy = true; message = "Downloading and verifying model…"
-                    VoiceModel.download(context) { message = it; busy = false; installed = VoiceModel.installed(context) }
+                    message = null
+                    VoiceModel.download(context) { message = it; installed = VoiceModel.installed(context) }
                 }) { Text(if (installed) "Model installed" else "Download model") }
                 if (busy) TextButton(onClick = { VoiceModel.cancel() }) { Text("Cancel download") }
                 if (installed && !busy) TextButton(onClick = { VoiceModel.delete(context); installed = false }) { Text("Delete model") }
             }
+            transfer?.let { VoiceDownloadProgress(it, "Checking the Whisper download…") }
             message?.let { Note(it) }
         }
         ParakeetSettings(context, enabled)
@@ -1044,7 +1061,8 @@ private fun ParakeetSettings(context: Context, voiceEnabled: Boolean) {
     fun ready() = ParakeetRuntime.installed(context) && ParakeetModel.installed(context)
 
     var installed by remember { mutableStateOf(ready()) }
-    var modelBusy by remember { mutableStateOf(ParakeetModel.busy) }
+    val modelTransfer by ParakeetModel.transfer.collectAsState()
+    var engineTransfer by remember { mutableStateOf<Transfer?>(null) }
     var runtimeJob by remember { mutableStateOf<Job?>(null) }
     var enabled by remember { mutableStateOf(Parakeet.enabled(context, "en")) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -1055,16 +1073,16 @@ private fun ParakeetSettings(context: Context, voiceEnabled: Boolean) {
             message = "Parakeet download canceled."
         }
     }
+    val modelBusy = modelTransfer != null
     androidx.compose.runtime.LaunchedEffect(modelBusy) {
-        if (modelBusy) {
-            while (ParakeetModel.busy) kotlinx.coroutines.delay(500)
-            modelBusy = false
+        if (!modelBusy) {
             installed = ready()
             enabled = Parakeet.enabled(context, "en")
         }
     }
-    val busy = runtimeJob?.isActive == true || modelBusy
+    val busy = runtimeJob != null || modelBusy
     Section("Parakeet for English") {
+        if (!installed || busy) ModelDownloadNote()
         Note("${ParakeetRuntime.details} Parakeet stays ready until the keyboard closes. French and German still use Whisper.")
         if (installed) SwitchRow("Use Parakeet for English", "Off by default. Uses only this device.", enabled) { want ->
             enabled = want
@@ -1072,11 +1090,12 @@ private fun ParakeetSettings(context: Context, voiceEnabled: Boolean) {
         }
         FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = voiceEnabled && !busy && !installed, onClick = {
-                runtimeJob = scope.launch {
+                runtimeJob = scope.launch(start = CoroutineStart.LAZY) {
+                    message = null
                     try {
                         if (!ParakeetRuntime.installed(context)) {
-                            message = "Downloading the Parakeet engine from Google Play…"
-                            if (!ParakeetRuntime.install(context, confirmation)) {
+                            engineTransfer = Transfer.Downloading(0, 0)
+                            if (!ParakeetRuntime.install(context, confirmation) { engineTransfer = it }) {
                                 message = "Could not install the Parakeet engine. Please try again."
                                 return@launch
                             }
@@ -1086,11 +1105,9 @@ private fun ParakeetSettings(context: Context, voiceEnabled: Boolean) {
                             enabled = Parakeet.enabled(context, "en")
                             message = "Parakeet is ready."
                         } else {
-                            modelBusy = true
-                            message = "Downloading and verifying the Parakeet model…"
+                            message = null
                             ParakeetModel.download(context) { result ->
                                 message = result
-                                modelBusy = false
                                 installed = ready()
                                 enabled = Parakeet.enabled(context, "en")
                             }
@@ -1098,12 +1115,13 @@ private fun ParakeetSettings(context: Context, voiceEnabled: Boolean) {
                     } catch (canceled: CancellationException) {
                         throw canceled
                     } catch (_: RuntimeException) {
-                        modelBusy = false
                         message = "Could not start the Parakeet download. Please try again."
                     } finally {
+                        engineTransfer = null
                         runtimeJob = null
                     }
                 }
+                runtimeJob?.start()
             }) { Text(if (installed) "Parakeet installed" else "Download Parakeet") }
             if (busy) TextButton(onClick = {
                 runtimeJob?.cancel()
@@ -1117,6 +1135,11 @@ private fun ParakeetSettings(context: Context, voiceEnabled: Boolean) {
                 message = if (removed) "Parakeet model removed." else "Could not remove the Parakeet model."
             }) { Text("Delete Parakeet model") }
         }
+        engineTransfer?.let {
+            if (it is Transfer.Downloading) Note("Downloading the Parakeet engine from Google Play…")
+            VoiceDownloadProgress(it, "Installing the Parakeet engine…")
+        }
+        modelTransfer?.let { VoiceDownloadProgress(it, "Checking the Parakeet download…") }
         message?.let { Note(it) }
     }
 }
