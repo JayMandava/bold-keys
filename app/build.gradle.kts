@@ -6,6 +6,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val playFeatureDelivery = providers.gradleProperty("playFeatureDelivery").orElse("false").get().toBooleanStrict()
+
 // CI must opt in to unsigned output. A typo must not accidentally enable signing or read secrets.
 val unsignedRelease = when (providers.gradleProperty("unsignedRelease").orElse("false").get()) {
     "true" -> true
@@ -92,19 +94,28 @@ tasks.configureEach {
 android {
     namespace = "ai.boldkeys"
     compileSdk = 36
+    if (playFeatureDelivery) dynamicFeatures += setOf(":parakeet_runtime")
+    sourceSets.getByName("main").apply {
+        java.srcDir(if (playFeatureDelivery) "src/play/java" else "src/standalone/java")
+        if (playFeatureDelivery) res.srcDir("src/play/res")
+    }
 
     defaultConfig {
         applicationId = "ai.boldkeys"
         minSdk = 33
         targetSdk = 36
-        versionCode = 23
-        versionName = "0.7.6"
+        manifestPlaceholders["runtimeApplication"] = if (playFeatureDelivery) {
+            "com.google.android.play.core.splitcompat.SplitCompatApplication"
+        } else "android.app.Application"
+        versionCode = 24
+        versionName = "0.7.7"
         ndk { abiFilters += providers.gradleProperty("testAbi").orElse("arm64-v8a").get() }
         externalNativeBuild {
             cmake {
                 // Release even for debug variants: a debug-built llama.cpp is unusably slow.
                 arguments += listOf(
                     "-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+                    "-DBOLD_BUNDLED_PARAKEET=${if (playFeatureDelivery) "OFF" else "ON"}",
                 )
                 if (providers.gradleProperty("testAbi").orElse("arm64-v8a").get() == "arm64-v8a") {
                     arguments += listOf("-DCMAKE_C_FLAGS=-march=armv8.2-a+dotprod", "-DCMAKE_CXX_FLAGS=-march=armv8.2-a+dotprod")
@@ -173,6 +184,7 @@ android {
 }
 
 dependencies {
+    if (playFeatureDelivery) implementation("com.google.android.play:feature-delivery:2.1.0")
     implementation("androidx.autofill:autofill:1.1.0")
     implementation(platform("androidx.compose:compose-bom:2025.09.00"))
     implementation("androidx.compose.material3:material3:1.5.0-alpha04")

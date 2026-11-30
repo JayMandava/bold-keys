@@ -35,7 +35,9 @@ class ParakeetTest {
         makeInvalidFiles()
         assertFalse(Parakeet.enabled(app, "en"))
         Prefs.put(app, Parakeet.PREF, true)
-        assertTrue(Parakeet.enabled(app, "en"))
+        assertEquals(!ParakeetRuntime.deliveredOnDemand, ParakeetRuntime.installed(app))
+        assertEquals("Stale model files cannot enable an absent Play runtime",
+            !ParakeetRuntime.deliveredOnDemand, Parakeet.enabled(app, "en"))
         for (other in listOf("fr", "de", "auto")) assertFalse(Parakeet.enabled(app, other))
         assertTrue(ParakeetModel.delete(app))
         assertFalse(Parakeet.enabled(app, "en"))

@@ -19,6 +19,8 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import data_pipeline
 
 A = '{http://schemas.android.com/apk/res/android}'
+D = '{http://schemas.android.com/apk/distribution}'
+RUNTIME_MODULE = 'parakeet_runtime'
 
 
 def run(*args):
@@ -53,22 +55,39 @@ def verify_manifest(text, version, code):
     release.require(not any('EvalActivity' in e.get(A + 'name', '') or 'IconDumpActivity' in e.get(A + 'name', '') for e in root.iter()), 'Debug evaluation component forbidden')
 
 
+def verify_runtime_manifest(text):
+    root = ET.fromstring(text)
+    release.require(root.get('split') == RUNTIME_MODULE, 'Unexpected Parakeet split identity')
+    modules = root.findall(D + 'module')
+    release.require(len(modules) == 1, 'Expected one Parakeet delivery declaration')
+    delivery, fusing = modules[0].find(D + 'delivery'), modules[0].find(D + 'fusing')
+    release.require(delivery is not None and [e.tag for e in delivery] == [D + 'on-demand'],
+                    'Parakeet engine must be delivered on demand')
+    release.require(fusing is not None and fusing.get(D + 'include') == 'false',
+                    'Parakeet split must not fuse into initial Play delivery')
+
+
 def verify_bundle(path, version, code, signed):
     tool = Path(os.environ['BUNDLETOOL_JAR'])
     release.require(tool.is_file() and release.sha(tool) == BUNDLETOOL_SHA256, 'Unexpected bundletool binary')
     run('java', '-jar', tool, 'validate', '--bundle=' + str(path))
     verify_manifest(run('java', '-jar', tool, 'dump', 'manifest', '--bundle=' + str(path), '--module=base'), version, code)
+    verify_runtime_manifest(run('java', '-jar', tool, 'dump', 'manifest', '--bundle=' + str(path), '--module=' + RUNTIME_MODULE))
     config = json.loads(run('java', '-jar', tool, 'dump', 'config', '--bundle=' + str(path)))
     release.require(config.get('optimizations', {}).get('uncompressNativeLibraries', {}).get('alignment') == 'PAGE_ALIGNMENT_16K', 'Bundle must request 16 KB APK alignment')
     with zipfile.ZipFile(path) as archive:
         data_pipeline.verify_archive(archive, 'base/assets/')
         names = archive.namelist()
         release.require(len(names) == len(set(names)) and archive.testzip() is None, 'Duplicate or corrupt bundle ZIP entries')
-        release.require([n for n in names if n.endswith('/manifest/AndroidManifest.xml')] == ['base/manifest/AndroidManifest.xml'], 'Only the base module is expected')
+        release.require({n for n in names if n.endswith('/manifest/AndroidManifest.xml')} ==
+                        {'base/manifest/AndroidManifest.xml', f'{RUNTIME_MODULE}/manifest/AndroidManifest.xml'},
+                        'Unexpected Play delivery modules')
         native = [n for n in names if n.endswith('.so')]
-        release.require(set(native) == {'base/lib/arm64-v8a/libcontextlm.so', 'base/lib/arm64-v8a/libvoice.so', 'base/lib/arm64-v8a/libandroidx.graphics.path.so',
-            'base/lib/arm64-v8a/libparakeet.so', 'base/lib/arm64-v8a/libsherpa-onnx-c-api.so',
-            'base/lib/arm64-v8a/libonnxruntime.so'}, 'Unexpected native libraries or ABI')
+        base = {'libcontextlm.so', 'libvoice.so', 'libandroidx.graphics.path.so'}
+        engine = {'libparakeet.so', 'libsherpa-onnx-c-api.so', 'libonnxruntime.so'}
+        release.require(set(native) == {f'base/lib/arm64-v8a/{name}' for name in base} |
+                        {f'{RUNTIME_MODULE}/lib/arm64-v8a/{name}' for name in engine},
+                        'Unexpected native libraries, module placement, or ABI')
         for name in native:
             elf_16k(archive.read(name))
         signatures = [n for n in names if re.fullmatch(r'META-INF/[^/]+\.(RSA|DSA|EC|SF)', n, re.I)]

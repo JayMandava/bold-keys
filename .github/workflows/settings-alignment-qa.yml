@@ -33,6 +33,20 @@ jobs:
           if [[ -f tools/qa/standardization/init.gradle ]]; then
             ./gradlew --no-daemon --max-workers=2 -I tools/qa/standardization/init.gradle -PunsignedRelease=true -Pkotlin.compiler.execution.strategy=in-process assembleDebugAndroidTest
           fi
+      - name: Verify the optional Play runtime split
+        env:
+          BUNDLETOOL_JAR: /tmp/bold-keys-bundletool-all-1.18.3.jar
+        run: |
+          curl --fail --location --proto '=https' --tlsv1.2 'https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar' -o "$BUNDLETOOL_JAR"
+          echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $BUNDLETOOL_JAR" | sha256sum --check
+          python3 -m unittest discover -s tests -p 'test_bundle_workflow.py' -v
+          ./gradlew --no-daemon --max-workers=2 -PunsignedRelease=true -PplayFeatureDelivery=true -Pkotlin.compiler.execution.strategy=in-process testReleaseUnitTest lintRelease bundleRelease
+          mkdir play-candidate
+          cp app/build/outputs/bundle/release/app-release.aab play-candidate/unsigned.aab
+          version=$(sed -nE 's/^[[:space:]]*versionName = "([0-9.]+)"$/\1/p' app/build.gradle.kts)
+          code=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)$/\1/p' app/build.gradle.kts)
+          cp "docs/releases/$version.md" play-candidate/release-notes.md
+          python3 tools/release/bundle.py prepare --directory play-candidate --version "$version" --commit "$(git rev-parse HEAD)" --code "$code"
       - name: Surface Android build failure for review
         if: failure()
         run: |
