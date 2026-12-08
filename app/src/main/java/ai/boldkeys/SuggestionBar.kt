@@ -41,7 +41,16 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
         set(value) { field = value; accessibilityGeneration++; invalidate() }
 
     private var words: List<String> = emptyList()
-    fun setSuggestions(w: List<String>) { if (w.take(2) != words) { words = w.take(2).toList(); accessibilityGeneration++; invalidate() } }
+    private var suggestionsStale = false
+
+    fun setSuggestions(w: List<String>) {
+        suggestionsStale = false
+        val next = w.take(2)
+        if (next == words) return
+        words = next
+        accessibilityGeneration++
+        invalidate()
+    }
 
     private val face: Typeface = runCatching {
         Typeface.Builder(context.assets, "Nunito.ttf").setFontVariationSettings("'wght' 700").build()
@@ -88,14 +97,14 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
                 selecting = shiftHeld()
                 if (slot == -2 || selecting) {
                     dragPointer = e.getPointerId(0)
-                    padTapAllowed = !selecting
+                    padTapAllowed = !selecting && !suggestionsStale
                     lastX = e.x; lastY = e.y; accX = 0f; accY = 0f; travel = 0f; downAt = e.eventTime
                     pressed = true
                     parent?.requestDisallowInterceptTouchEvent(true)
                     listener.onTrackpadGesture(true)
                     feedback.buzz("ms3")
                     invalidate()
-                } else {
+                } else if (!suggestionsStale) {
                     downSlot = slot
                     tapPointer = e.getPointerId(0)
                 }
@@ -151,6 +160,8 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
         accX = if (vertical) 0f else accX - dx * stepX
         accY = if (horizontal) 0f else accY - dy * stepY
         feedback.buzz("ms3")
+        // Keep the frozen words visible, but don't apply them at the new caret.
+        suggestionsStale = true
         listener.onMove(dx, dy, selecting)
     }
 
@@ -167,7 +178,7 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
     override fun onDetachedFromWindow() { resetTouch(); super.onDetachedFromWindow() }
 
     private fun pickSuggestion(index: Int): Boolean {
-        if (ownsStripTouches() || index !in words.indices) return false
+        if (suggestionsStale || ownsStripTouches() || index !in words.indices) return false
         feedback.key()
         listener.onPick(index)
         return true

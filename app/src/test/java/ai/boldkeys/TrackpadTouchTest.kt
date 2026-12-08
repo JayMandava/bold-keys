@@ -150,6 +150,53 @@ class TrackpadTouchTest {
         }
     }
 
+    @Test fun releaseDoesNotAcceptStaleSuggestions() = verifyFreshSuggestionAfterDrag(MotionEvent.ACTION_UP)
+
+    @Test fun cancelDoesNotAcceptStaleSuggestions() = verifyFreshSuggestionAfterDrag(MotionEvent.ACTION_CANCEL)
+
+    private fun verifyFreshSuggestionAfterDrag(end: Int) {
+        ReflectionHelpers.setField(service, "mInputEditorInfo", EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        ReflectionHelpers.setField(service, "smart", true)
+        val engine = SpellEngine.fromTsv(service.assets.open("words.tsv").bufferedReader().use { it.readText() })
+        ReflectionHelpers.setField(service, "engine", engine)
+        editor.clear()
+        editor.append("teh adn")
+        connection.setSelection(3, 3)
+        service.onUpdateSelection(13, 13, 3, 3, -1, -1)
+        val looper = shadowOf(Looper.getMainLooper())
+        looper.idleFor(Duration.ofMillis(20))
+        assertEquals("the", words().first())
+
+        val moved = pad.copy(x = 254f)
+        touch(MotionEvent.ACTION_DOWN, pad)
+        touch(MotionEvent.ACTION_MOVE, moved)
+        assertEquals(4, arrows.count { it.action == KeyEvent.ACTION_DOWN && it.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT })
+        // Apply the editor's response to the arrow events through its usual callback.
+        connection.setSelection(7, 7)
+        service.onUpdateSelection(3, 3, 7, 7, -1, -1)
+        looper.idleFor(Duration.ofMillis(20))
+        assertEquals("the", words().first())
+        touch(end, moved)
+
+        val left = pad.copy(x = 60f)
+        for (finger in listOf(left, pad)) {
+            touch(MotionEvent.ACTION_DOWN, finger)
+            touch(MotionEvent.ACTION_UP, finger)
+            assertEquals("teh adn", editor.toString())
+        }
+
+        // A tap that began before refresh must not silently choose the replacement candidate.
+        touch(MotionEvent.ACTION_DOWN, left)
+        looper.idleFor(Duration.ofMillis(20))
+        assertEquals("and", words().first())
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("teh adn", editor.toString())
+
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("teh and ", editor.toString())
+    }
+
     @Test fun inlineSuggestionCannotReceiveATapWhileTrackpadOwnsTheStrip() {
         val strip = root.getChildAt(0) as InlineAutofillStrip
         var releases = 0

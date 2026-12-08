@@ -3,6 +3,7 @@ package ai.boldkeys
 import android.app.Activity
 import android.graphics.Rect
 import android.os.Bundle
+import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.ViewCompat
@@ -86,6 +87,32 @@ class VirtualAccessibilityTest {
         assertFalse(provider(bar).performAction(old,AccessibilityNodeInfo.ACTION_CLICK,null));assertTrue(click(bar,"Suggestion 1: replacement29"));assertEquals(listOf(0),picks)
         bar.setSuggestions(emptyList());assertEquals(listOf("Trackpad"),nodes(bar).map{it.second.contentDescription.toString()});assertFalse(node(bar,"Trackpad").second.isClickable)
     }
+    @Test fun trackpadAndCandidateClicksWaitForAFreshSuggestion() {
+        val bar = SuggestionBar(activity, Feedback(activity), object : SuggestionBar.Listener {
+            override fun onPick(index: Int) { picks += index }
+            override fun onMove(dx: Int, dy: Int, select: Boolean) {}
+        }, { false })
+        attach(bar)
+        val words = listOf("the", "ten")
+        bar.setSuggestions(words)
+        fun touch(action: Int, x: Float) {
+            val event = MotionEvent.obtain(0L, 10L, action, x, 25f, 0)
+            try { assertTrue(bar.dispatchTouchEvent(event)) } finally { event.recycle() }
+        }
+        touch(MotionEvent.ACTION_DOWN, bar.width / 2f)
+        touch(MotionEvent.ACTION_MOVE, bar.width / 2f + 40f)
+        touch(MotionEvent.ACTION_UP, bar.width / 2f + 40f)
+        assertFalse(click(bar, "Trackpad"))
+        assertFalse(click(bar, "Suggestion 1: the"))
+        assertTrue(picks.isEmpty())
+
+        // A new caret may produce exactly the same candidates.
+        bar.setSuggestions(words)
+        assertTrue(click(bar, "Trackpad"))
+        assertTrue(click(bar, "Suggestion 1: the"))
+        assertEquals(listOf(0, 0), picks)
+    }
+
     @Test fun trackpadHasExplicitMovementAndSelectionActions() {
         val moves=mutableListOf<Triple<Int,Int,Boolean>>()
         val bar=SuggestionBar(activity,Feedback(activity),object:SuggestionBar.Listener {override fun onPick(index:Int){};override fun onMove(dx:Int,dy:Int,select:Boolean){moves+=Triple(dx,dy,select)}},{false});attach(bar)
