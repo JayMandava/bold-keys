@@ -3,6 +3,7 @@ package ai.boldkeys
 import android.content.Context
 import android.os.Bundle
 import android.util.Size
+import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.InlineSuggestion
 import android.view.inputmethod.InlineSuggestionsRequest
@@ -18,7 +19,27 @@ internal class InlineAutofillStrip(context: Context, private val bar: Suggestion
     private val density = resources.displayMetrics.density
     private fun dp(n: Int) = (n * density).toInt()
     private val chips = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-    private val scroll = HorizontalScrollView(context).apply {
+    private val scroll = object : HorizontalScrollView(context) {
+        private var touchAccepted = false
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                // Let the bar pick up a Shift drag even when it starts over this overlay.
+                touchAccepted = !bar.ownsStripTouches() && super.dispatchTouchEvent(event)
+                return touchAccepted
+            }
+            if (!touchAccepted) return false
+            if (bar.ownsStripTouches()) {
+                val cancel = MotionEvent.obtain(event)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+                touchAccepted = false
+                return true
+            }
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) touchAccepted = false
+            return super.dispatchTouchEvent(event)
+        }
+    }.apply {
         isHorizontalScrollBarEnabled = false
         visibility = GONE
         addView(chips, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
@@ -26,6 +47,7 @@ internal class InlineAutofillStrip(context: Context, private val bar: Suggestion
     private var generation = 0
     private var pending: List<Candidate>? = null
     init {
+        isMotionEventSplittingEnabled = true
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, dp(52)))
         addView(scroll, LayoutParams(0, dp(40)))
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS

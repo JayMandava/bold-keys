@@ -809,40 +809,36 @@ class KeyboardView(
                     if (idx != accentIndex) { accentIndex = idx; invalidate() }
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                if (e.actionMasked == MotionEvent.ACTION_CANCEL || e.getPointerId(e.actionIndex) == voicePointer) {
-                    ui.removeCallbacks(voiceHold)
-                    if (e.actionMasked == MotionEvent.ACTION_CANCEL) {
-                        if (voiceHeld || voiceState != VoiceState.IDLE) listener.onVoiceCancel()
-                    }
-                    else if (voiceHeld) listener.onVoiceStop()
+            MotionEvent.ACTION_CANCEL -> cancelKeyTouches()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val pointer = e.getPointerId(e.actionIndex)
+                if (pointer == voicePointer) {
+                    if (voiceHeld) listener.onVoiceStop()
                     else if (spacePending) listener.onText(" ")
                     resetVoiceGesture()
                 }
                 val before = modifierState()
-                if (e.actionMasked == MotionEvent.ACTION_CANCEL) cancelShiftHold()
-                else if (e.getPointerId(e.actionIndex) == shiftHoldPointer) finishShiftHold()
+                if (pointer == shiftHoldPointer) finishShiftHold()
                 val hadAccents = accentRects.isNotEmpty()
-                endVolume(e.getPointerId(e.actionIndex), e.actionMasked != MotionEvent.ACTION_CANCEL)
-                if (e.getPointerId(e.actionIndex) == accentPointer) {
+                endVolume(pointer, true)
+                if (pointer == accentPointer) {
                     val chosen = accentChoices.getOrNull(accentIndex)
-                    val lifted = e.actionMasked != MotionEvent.ACTION_CANCEL
                     stopAccents()
-                    if (lifted && chosen != null) { feedback.key(); listener.onAccent(chosen) }
+                    if (chosen != null) { feedback.key(); listener.onAccent(chosen) }
                     invalidate()
                 }
-                val up = pressed.remove(e.getPointerId(e.actionIndex))
+                val up = pressed.remove(pointer)
                 if (up?.key?.kind == Kind.LAYER) {
                     altHeld = false
                     if (altUsedWhileHeld && altMode == Shift.ONCE) altMode = Shift.OFF // held and used: it ends with the finger; a plain tap stays armed for the next key
                     // held for a moment and let go with nothing typed: it stays on, so a run of numbers can be typed with one thumb (a tap on Alt ends it)
-                    else if (!altUsedWhileHeld && altMode == Shift.ONCE && e.actionMasked != MotionEvent.ACTION_CANCEL && SystemClock.uptimeMillis() - altDownAt >= ALT_HOLD_MS) { altMode = Shift.CAPS; feedback.key() }
+                    else if (!altUsedWhileHeld && altMode == Shift.ONCE && SystemClock.uptimeMillis() - altDownAt >= ALT_HOLD_MS) { altMode = Shift.CAPS; feedback.key() }
                     altUsedWhileHeld = false
                 }
                 if (up?.key?.kind == Kind.SPEED) {
                     speedHeld = false
                     // let go without using it: a quick tap opens the emoji picker (or is a plain Shift when the emoji key is off); a long hold that did nothing is left alone
-                    if (!speedUsed && e.actionMasked != MotionEvent.ACTION_CANCEL) {
+                    if (!speedUsed) {
                         if (!emojiKey) {
                             if (!speedShiftLocked) fire(Key("shift", "", 1.5f, Kind.SHIFT))
                         } else if (SystemClock.uptimeMillis() - speedDownAt < 450) { feedback.key(); openPicker(Picker.EMOJI) }
@@ -854,6 +850,24 @@ class KeyboardView(
             }
         }
         return true
+    }
+
+    private fun cancelKeyTouches() {
+        // Android forwards the unsplit CANCEL event to each child; its first pointer may belong to the bar.
+        if (voiceHeld || voiceState != VoiceState.IDLE) listener.onVoiceCancel()
+        resetVoiceGesture()
+        cancelShiftHold()
+        stopAccents()
+        endVolume(volPointer, false)
+        if (altUsedWhileHeld && altMode == Shift.ONCE) altMode = Shift.OFF
+        altHeld = false
+        altUsedWhileHeld = false
+        speedHeld = false
+        speedUsed = false
+        speedShiftLocked = false
+        pressed.clear()
+        ui.removeCallbacks(repeatDelete)
+        invalidate()
     }
 
     private var pressedRow = 0

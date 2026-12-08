@@ -14,6 +14,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
+private const val NO_POINTER = -1
 
 /**
  * The row above the keys: the best suggestions on either side and, in the middle, the trackpad. Dragging on the trackpad moves the text
@@ -23,6 +24,7 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
     interface Listener {
         fun onPick(index: Int)
         fun onMove(dx: Int, dy: Int, select: Boolean)
+        fun onTrackpadGesture(active: Boolean) {}
     }
 
     private val d = resources.displayMetrics.density
@@ -58,7 +60,12 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
         set(cx - s / 2, cy - s / 2, cx + s / 2, cy + s / 2)
     }
 
-    private var dragging = false
+    private var dragPointer = NO_POINTER
+    internal val trackpadActive get() = dragPointer != NO_POINTER
+    internal fun ownsStripTouches() = trackpadActive || shiftHeld()
+    private var tapPointer = NO_POINTER
+    private var padTapAllowed = false
+    private var selecting = false
     private var pressed = false
     private var lastX = 0f; private var lastY = 0f
     private var accX = 0f; private var accY = 0f
@@ -67,6 +74,7 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
     private var downAt = 0L
 
     private fun slotAt(x: Float, y: Float): Int {
+        if (x < 0f || x >= width || y < 0f || y >= height) return -1
         val p = padRect()
         if (p.contains(x, y)) return -2
         return if (x < p.left) 0 else if (x > p.right && !inlineAutofillVisible) 1 else -1
@@ -75,29 +83,93 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downSlot = slotAt(e.x, e.y)
-                if (downSlot == -2) { dragging = true; pressed = true; lastX = e.x; lastY = e.y; accX = 0f; accY = 0f; travel = 0f; downAt = e.eventTime; feedback.buzz("ms3"); invalidate() }
-            }
-            MotionEvent.ACTION_MOVE -> if (dragging) {
-                accX += e.x - lastX; accY += e.y - lastY; travel += abs(e.x - lastX) + abs(e.y - lastY); lastX = e.x; lastY = e.y
-                val stepX = dp(13f); val stepY = dp(26f)
-                var dx = (accX / stepX).toInt(); var dy = (accY / stepY).toInt()
-                // a mostly sideways or mostly vertical swipe stays on its axis
-                if (abs(accX) > abs(accY) * 1.4f) dy = 0 else if (abs(accY) > abs(accX) * 1.4f) dx = 0
-                if (dx != 0 || dy != 0) {
-                    accX -= dx * stepX; accY -= dy * stepY
+                resetTouch()
+                val slot = slotAt(e.x, e.y)
+                selecting = shiftHeld()
+                if (slot == -2 || selecting) {
+                    dragPointer = e.getPointerId(0)
+                    padTapAllowed = !selecting
+                    lastX = e.x; lastY = e.y; accX = 0f; accY = 0f; travel = 0f; downAt = e.eventTime
+                    pressed = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    listener.onTrackpadGesture(true)
                     feedback.buzz("ms3")
-                    listener.onMove(dx, dy, shiftHeld())
+                    invalidate()
+                } else {
+                    downSlot = slot
+                    tapPointer = e.getPointerId(0)
                 }
             }
-            MotionEvent.ACTION_UP -> {
-                if (!dragging && downSlot >= 0 && slotAt(e.x, e.y) == downSlot && downSlot < words.size) { feedback.key(); listener.onPick(downSlot) }
-                // a quick tap on the pad, without dragging, takes the best suggestion (as a click on the original's trackpad did)
-                if (dragging && travel < dp(8f) && e.eventTime - downAt < 350 && words.isNotEmpty()) { feedback.key(); listener.onPick(0) }
-                dragging = false; pressed = false; invalidate()
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Another finger is never a suggestion tap or a replacement for the drag owner.
+                tapPointer = NO_POINTER
+                padTapAllowed = false
             }
-            MotionEvent.ACTION_CANCEL -> { dragging = false; pressed = false; invalidate() }
+            MotionEvent.ACTION_MOVE -> if (trackpadActive) {
+                val index = e.findPointerIndex(dragPointer)
+                if (index < 0) resetTouch() else moveTrackpad(e.getX(index), e.getY(index))
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val i = e.actionIndex
+                val pointer = e.getPointerId(i)
+                val x = e.getX(i)
+                val y = e.getY(i)
+                if (trackpadActive && pointer == dragPointer) {
+                    moveTrackpad(x, y)
+                    val pick = padTapAllowed && padRect().contains(x, y) && travel < dp(8f) && e.eventTime - downAt < 350
+                    resetTouch()
+                    if (pick) pickSuggestion(0)
+                } else if (pointer == tapPointer) {
+                    val slot = downSlot
+                    resetTouch()
+                    if (slot >= 0 && slotAt(x, y) == slot) pickSuggestion(slot)
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> resetTouch()
         }
+        return true
+    }
+
+    private fun moveTrackpad(x: Float, y: Float) {
+        // The owning finger keeps tracking anywhere in the IME; only DOWN tests the hit region.
+        val mx = x - lastX
+        val my = y - lastY
+        accX += mx; accY += my
+        travel += abs(mx) + abs(my)
+        lastX = x; lastY = y
+        // Once Shift starts a selection, lifting that thumb first must not collapse it.
+        selecting = selecting || shiftHeld()
+        if (selecting) padTapAllowed = false
+        val stepX = dp(13f)
+        val stepY = dp(26f)
+        val horizontal = abs(accX) > abs(accY) * 1.4f
+        val vertical = abs(accY) > abs(accX) * 1.4f
+        val dx = if (vertical) 0 else (accX / stepX).toInt()
+        val dy = if (horizontal) 0 else (accY / stepY).toInt()
+        if (dx == 0 && dy == 0) return
+        // Discard off-axis drift after a dominant step, so it cannot stall a long swipe.
+        accX = if (vertical) 0f else accX - dx * stepX
+        accY = if (horizontal) 0f else accY - dy * stepY
+        feedback.buzz("ms3")
+        listener.onMove(dx, dy, selecting)
+    }
+
+    internal fun resetTouch(notify: Boolean = true) {
+        tapPointer = NO_POINTER
+        if (!trackpadActive) return
+        dragPointer = NO_POINTER
+        pressed = false
+        parent?.requestDisallowInterceptTouchEvent(false)
+        if (notify) listener.onTrackpadGesture(false)
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() { resetTouch(); super.onDetachedFromWindow() }
+
+    private fun pickSuggestion(index: Int): Boolean {
+        if (ownsStripTouches() || index !in words.indices) return false
+        feedback.key()
+        listener.onPick(index)
         return true
     }
 
@@ -155,7 +227,7 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
             if (i == 1 && inlineAutofillVisible) return@forEachIndexed
             val r = if (i == 0) Rect(0, 0, p.left.toInt(), height) else Rect(p.right.toInt(), 0, width, height)
             out.add(AccessibleControl(1000 + accessibilityGeneration * 2 + i, r, "Suggestion ${i + 1}: $word", sensitive = true,
-                actions = mapOf(AccessibilityNodeInfo.ACTION_CLICK to "Use suggestion")) { feedback.key(); listener.onPick(i); true })
+                actions = mapOf(AccessibilityNodeInfo.ACTION_CLICK to "Use suggestion")) { pickSuggestion(i) })
         }
         val moves = mapOf(
             R.id.a11y_move_left to Triple(-1, 0, false), R.id.a11y_move_right to Triple(1, 0, false),
@@ -170,7 +242,7 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
         if (words.isNotEmpty()) actions[AccessibilityNodeInfo.ACTION_CLICK] = "Use first suggestion"
         val bounds = Rect(); p.roundOut(bounds)
         out.add(AccessibleControl(1, bounds, "Trackpad", actions = actions) { action ->
-            if (action == AccessibilityNodeInfo.ACTION_CLICK) { if (words.isEmpty()) false else { feedback.key(); listener.onPick(0); true } }
+            if (action == AccessibilityNodeInfo.ACTION_CLICK) pickSuggestion(0)
             else moves[action]?.let { (dx, dy, select) -> feedback.key(); listener.onMove(dx, dy, select); true } ?: false
         })
         return out

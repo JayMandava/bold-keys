@@ -285,6 +285,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
         return LinearLayout(this).apply {
             root = this
             orientation = LinearLayout.VERTICAL
+            isMotionEventSplittingEnabled = true // Shift and the trackpad are independent fingers.
             setBackgroundColor(0xFF000000.toInt())
             val strip = InlineAutofillStrip(this@BoldKeysService, bar)
             inlineAutofill = strip
@@ -327,6 +328,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     override fun onEvaluateFullscreenMode() = false
 
     override fun onStartInput(info: EditorInfo, restarting: Boolean) {
+        resetTrackpad()
         inlineAutofill?.clear()
         // Flush the previous ordinary editor before changing policy. Incognito text is never added.
         cancelVoice()
@@ -379,8 +381,9 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
         refreshInsets()
     }
 
-    override fun onFinishInputView(finishingInput: Boolean) { clearTransientTypingEdits(); inlineAutofill?.clear(); cancelVoice(); super.onFinishInputView(finishingInput) }
+    override fun onFinishInputView(finishingInput: Boolean) { resetTrackpad(); clearTransientTypingEdits(); inlineAutofill?.clear(); cancelVoice(); super.onFinishInputView(finishingInput) }
     override fun onWindowHidden() {
+        resetTrackpad()
         clearTransientTypingEdits()
         inlineAutofill?.clear()
         cancelVoice()
@@ -396,6 +399,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
         }
     }
     override fun onFinishInput() {
+        resetTrackpad()
         clearTransientTypingEdits()
         inlineAutofill?.clear()
         cancelVoice(); voiceEditor = false; updateVoice()
@@ -711,7 +715,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     }
 
     private fun refreshStrip() {
-        if (!::bar.isInitialized) return
+        if (!::bar.isInitialized || bar.trackpadActive) return
         val e = engine
         val ic = currentInputConnection
         val word = if (smart && e != null && ic != null && ic.getSelectedText(0).isNullOrEmpty()) currentWord() else ""
@@ -742,6 +746,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     }
 
     override fun onPick(index: Int) {
+        if (::bar.isInitialized && bar.ownsStripTouches()) return
         deferredPeriod = null
         if (voicePhase != KeyboardView.VoiceState.IDLE) cancelVoice()
         if (::kb.isInitialized && kb.pickerOpen()) return // a tap on the trackpad must not drop a word into the text while the picker is open
@@ -781,6 +786,16 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
 
     // ---- trackpad
 
+    private fun resetTrackpad() {
+        if (::bar.isInitialized) bar.resetTouch(notify = false)
+        dragAnchor = -1
+    }
+
+    override fun onTrackpadGesture(active: Boolean) {
+        dragAnchor = -1
+        if (!active) scheduleRefresh()
+    }
+
     override fun onMove(dx: Int, dy: Int, select: Boolean) {
         if ((dx != 0 || dy != 0) && (voicePhase != KeyboardView.VoiceState.IDLE)) cancelVoice()
         if (select && (dx != 0 || dy != 0)) kb.cancelShiftHold()
@@ -795,7 +810,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
                 currentInputConnection?.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0, meta))
             }
         }
-        if (!select) dragAnchor = -1
+        if (!select || dy != 0) dragAnchor = -1
         if (select && dx != 0 && dy == 0) {
             // Shift+arrow key events are ignored by many apps (browsers, custom editors), so select by setting the range directly.
             if (dragAnchor < 0) { dragAnchor = selStart; dragFocus = selEnd; if (selStart != selEnd && dx < 0) { dragAnchor = selEnd; dragFocus = selStart } }
