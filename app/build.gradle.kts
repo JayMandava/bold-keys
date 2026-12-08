@@ -107,8 +107,8 @@ android {
         manifestPlaceholders["runtimeApplication"] = if (playFeatureDelivery) {
             "com.google.android.play.core.splitcompat.SplitCompatApplication"
         } else "android.app.Application"
-        versionCode = 24
-        versionName = "0.7.7"
+        versionCode = 25
+        versionName = "0.7.8"
         ndk { abiFilters += providers.gradleProperty("testAbi").orElse("arm64-v8a").get() }
         externalNativeBuild {
             cmake {
