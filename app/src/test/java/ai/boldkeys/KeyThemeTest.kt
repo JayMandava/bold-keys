@@ -168,7 +168,7 @@ class KeyThemeTest {
             val moves = mutableListOf<Triple<Int, Int, Boolean>>()
             var select = false
             val bar = SuggestionBar(activity, Feedback(activity), object : SuggestionBar.Listener {
-                override fun onPick(index: Int) = Unit
+                override fun onPick(index: Int) = true
                 override fun onMove(dx: Int, dy: Int, selecting: Boolean) { moves += Triple(dx, dy, selecting) }
             }, { select })
             bar.setSuggestions(listOf("hello", "world"))

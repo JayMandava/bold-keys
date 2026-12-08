@@ -150,10 +150,10 @@ class PersonalizedLearningTest {
     @Test fun newEditorImmediatelyClearsPreviousCandidatesBeforeViewSetup() {
         val bar=SuggestionBar(service,Feedback(service),service){false}
         ReflectionHelpers.setField(service,"bar",bar)
-        bar.setSuggestions(listOf("previousprivateword"));ReflectionHelpers.setField(service,"shown",listOf("previousprivateword"))
+        renderTestSuggestions(service, connection, listOf("previousprivateword"))
         service.onStartInput(EditorInfo().apply{inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD},false)
         assertFalse(ReflectionHelpers.getField<Boolean>(service,"smart"))
-        assertTrue(ReflectionHelpers.getField<List<String>>(service,"shown").isEmpty())
+        assertNull(ReflectionHelpers.getField<Any?>(service, "shown"))
         assertTrue(ReflectionHelpers.getField<List<String>>(bar,"words").isEmpty())
     }
 
@@ -179,7 +179,7 @@ class PersonalizedLearningTest {
         start()
         ReflectionHelpers.setField(service, "suggestOn", true)
         engine.teach("fuck")
-        ReflectionHelpers.setField(service, "shown", listOf("fuck"))
+        renderTestSuggestions(service, connection, listOf("fuck"))
         service.onPick(0)
         assertEquals("", connection.editable.toString())
     }

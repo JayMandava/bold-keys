@@ -22,9 +22,10 @@ private const val NO_POINTER = -1
  */
 class SuggestionBar(context: Context, private val feedback: Feedback, private val listener: Listener, private val shiftHeld: () -> Boolean) : View(context) {
     interface Listener {
-        fun onPick(index: Int)
+        fun onPick(index: Int): Boolean
         fun onMove(dx: Int, dy: Int, select: Boolean)
         fun onTrackpadGesture(active: Boolean) {}
+        fun onStaleSuggestionTap() {}
     }
 
     private val d = resources.displayMetrics.density
@@ -43,10 +44,10 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
     private var words: List<String> = emptyList()
     private var suggestionsStale = false
 
-    fun setSuggestions(w: List<String>) {
-        suggestionsStale = false
+    fun setSuggestions(w: List<String>, renew: Boolean = false) {
         val next = w.take(2)
-        if (next == words) return
+        if (!suggestionsStale && next == words && (!renew || next.isEmpty())) return
+        suggestionsStale = false
         words = next
         accessibilityGeneration++
         invalidate()
@@ -79,6 +80,7 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
     private var lastX = 0f; private var lastY = 0f
     private var accX = 0f; private var accY = 0f
     private var downSlot = -1
+    private var downGeneration = 0
     private var travel = 0f
     private var downAt = 0L
 
@@ -94,6 +96,7 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
             MotionEvent.ACTION_DOWN -> {
                 resetTouch()
                 val slot = slotAt(e.x, e.y)
+                downGeneration = accessibilityGeneration
                 selecting = shiftHeld()
                 if (slot == -2 || selecting) {
                     dragPointer = e.getPointerId(0)
@@ -107,6 +110,8 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
                 } else if (!suggestionsStale) {
                     downSlot = slot
                     tapPointer = e.getPointerId(0)
+                } else if (slot >= 0) {
+                    listener.onStaleSuggestionTap()
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -127,11 +132,11 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
                     moveTrackpad(x, y)
                     val pick = padTapAllowed && padRect().contains(x, y) && travel < dp(8f) && e.eventTime - downAt < 350
                     resetTouch()
-                    if (pick) pickSuggestion(0)
+                    if (pick && downGeneration == accessibilityGeneration) pickSuggestion(0)
                 } else if (pointer == tapPointer) {
                     val slot = downSlot
                     resetTouch()
-                    if (slot >= 0 && slotAt(x, y) == slot) pickSuggestion(slot)
+                    if (slot >= 0 && slotAt(x, y) == slot && downGeneration == accessibilityGeneration) pickSuggestion(slot)
                 }
             }
             MotionEvent.ACTION_CANCEL -> resetTouch()
@@ -160,9 +165,16 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
         accX = if (vertical) 0f else accX - dx * stepX
         accY = if (horizontal) 0f else accY - dy * stepY
         feedback.buzz("ms3")
-        // Keep the frozen words visible, but don't apply them at the new caret.
-        suggestionsStale = true
-        listener.onMove(dx, dy, selecting)
+        moveCursor(dx, dy, selecting)
+    }
+
+    private fun moveCursor(dx: Int, dy: Int, select: Boolean) {
+        if (!suggestionsStale) {
+            suggestionsStale = true
+            accessibilityGeneration++
+            invalidate()
+        }
+        listener.onMove(dx, dy, select)
     }
 
     internal fun resetTouch(notify: Boolean = true) {
@@ -179,8 +191,8 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
 
     private fun pickSuggestion(index: Int): Boolean {
         if (suggestionsStale || ownsStripTouches() || index !in words.indices) return false
+        if (!listener.onPick(index)) return false
         feedback.key()
-        listener.onPick(index)
         return true
     }
 
@@ -238,7 +250,7 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
             if (i == 1 && inlineAutofillVisible) return@forEachIndexed
             val r = if (i == 0) Rect(0, 0, p.left.toInt(), height) else Rect(p.right.toInt(), 0, width, height)
             out.add(AccessibleControl(1000 + accessibilityGeneration * 2 + i, r, "Suggestion ${i + 1}: $word", sensitive = true,
-                actions = mapOf(AccessibilityNodeInfo.ACTION_CLICK to "Use suggestion")) { pickSuggestion(i) })
+                actions = if (suggestionsStale) emptyMap() else mapOf(AccessibilityNodeInfo.ACTION_CLICK to "Use suggestion")) { pickSuggestion(i) })
         }
         val moves = mapOf(
             R.id.a11y_move_left to Triple(-1, 0, false), R.id.a11y_move_right to Triple(1, 0, false),
@@ -250,11 +262,9 @@ class SuggestionBar(context: Context, private val feedback: Feedback, private va
             R.id.a11y_move_left to "Previous character", R.id.a11y_move_right to "Next character", R.id.a11y_move_up to "Previous line", R.id.a11y_move_down to "Next line",
             R.id.a11y_select_left to "Select previous character", R.id.a11y_select_right to "Select next character", R.id.a11y_select_up to "Select previous line", R.id.a11y_select_down to "Select next line",
         )
-        if (words.isNotEmpty()) actions[AccessibilityNodeInfo.ACTION_CLICK] = "Use first suggestion"
         val bounds = Rect(); p.roundOut(bounds)
         out.add(AccessibleControl(1, bounds, "Trackpad", actions = actions) { action ->
-            if (action == AccessibilityNodeInfo.ACTION_CLICK) pickSuggestion(0)
-            else moves[action]?.let { (dx, dy, select) -> feedback.key(); listener.onMove(dx, dy, select); true } ?: false
+            moves[action]?.let { (dx, dy, select) -> feedback.key(); moveCursor(dx, dy, select); true } ?: false
         })
         return out
     }

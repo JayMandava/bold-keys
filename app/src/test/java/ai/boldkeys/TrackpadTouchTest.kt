@@ -9,6 +9,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.SurroundingText
 import android.widget.inline.InlinePresentationSpec
 import android.widget.LinearLayout
 import org.junit.Assert.*
@@ -33,6 +34,9 @@ class TrackpadTouchTest {
     private lateinit var connection: BaseInputConnection
     private val editor get() = requireNotNull(connection.editable)
     private val arrows = mutableListOf<KeyEvent>()
+    private var exposesSurroundingText = true
+    private var exposesCursorText = true
+    private var cursorOffsetKnown = true
 
     @Before fun setUp() {
         service = Robolectric.buildService(BoldKeysService::class.java).get()
@@ -42,6 +46,15 @@ class TrackpadTouchTest {
         bar = (root.getChildAt(0) as InlineAutofillStrip).getChildAt(0) as SuggestionBar
         connection = object : BaseInputConnection(View(service), true) {
             override fun sendKeyEvent(event: KeyEvent): Boolean { arrows += event; return true }
+            override fun getSurroundingText(beforeLength: Int, afterLength: Int, flags: Int): SurroundingText? {
+                if (!exposesSurroundingText) return null
+                val text = super.getSurroundingText(beforeLength, afterLength, flags) ?: return null
+                val start = minOf(Selection.getSelectionStart(editable), Selection.getSelectionEnd(editable))
+                val offset = if (cursorOffsetKnown) start - text.selectionStart else -1
+                return SurroundingText(text.text, text.selectionStart, text.selectionEnd, offset)
+            }
+            override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence? =
+                if (exposesCursorText) super.getTextBeforeCursor(n, flags) else null
         }
         editor.append("abcdefghijklmnopqrstuvwxyz")
         Selection.setSelection(editor, 13)
@@ -52,8 +65,7 @@ class TrackpadTouchTest {
 
     private fun setSuggestions() {
         val suggestions = listOf("hello", "world")
-        ReflectionHelpers.setField(service, "shown", suggestions)
-        bar.setSuggestions(suggestions)
+        renderTestSuggestions(service, connection, suggestions)
     }
 
     private fun words() = ReflectionHelpers.getField<List<String>>(bar, "words")
@@ -155,17 +167,8 @@ class TrackpadTouchTest {
     @Test fun cancelDoesNotAcceptStaleSuggestions() = verifyFreshSuggestionAfterDrag(MotionEvent.ACTION_CANCEL)
 
     private fun verifyFreshSuggestionAfterDrag(end: Int) {
-        ReflectionHelpers.setField(service, "mInputEditorInfo", EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
-        ReflectionHelpers.setField(service, "smart", true)
-        val engine = SpellEngine.fromTsv(service.assets.open("words.tsv").bufferedReader().use { it.readText() })
-        ReflectionHelpers.setField(service, "engine", engine)
-        editor.clear()
-        editor.append("teh adn")
-        connection.setSelection(3, 3)
-        service.onUpdateSelection(13, 13, 3, 3, -1, -1)
+        prepareSuggestionContexts()
         val looper = shadowOf(Looper.getMainLooper())
-        looper.idleFor(Duration.ofMillis(20))
-        assertEquals("the", words().first())
 
         val moved = pad.copy(x = 254f)
         touch(MotionEvent.ACTION_DOWN, pad)
@@ -195,6 +198,190 @@ class TrackpadTouchTest {
         touch(MotionEvent.ACTION_DOWN, left)
         touch(MotionEvent.ACTION_UP, left)
         assertEquals("teh and ", editor.toString())
+    }
+
+    private fun prepareSuggestionContexts() {
+        ReflectionHelpers.setField(service, "mInputEditorInfo", EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        ReflectionHelpers.setField(service, "smart", true)
+        val engine = SpellEngine.fromTsv(service.assets.open("words.tsv").bufferedReader().use { it.readText() })
+        ReflectionHelpers.setField(service, "engine", engine)
+        editor.clear()
+        editor.append("teh adn")
+        connection.setSelection(3, 3)
+        service.onUpdateSelection(13, 13, 3, 3, -1, -1)
+        val looper = shadowOf(Looper.getMainLooper())
+        looper.idleFor(Duration.ofMillis(20))
+        assertEquals("the", words().first())
+
+    }
+
+    @Test fun aLateCaretMoveCannotApplyAnEarlierSuggestionEvenBeforeSelectionCallback() {
+        prepareSuggestionContexts()
+        val moved = pad.copy(x = 254f)
+        touch(MotionEvent.ACTION_DOWN, pad)
+        touch(MotionEvent.ACTION_MOVE, moved)
+        touch(MotionEvent.ACTION_UP, moved)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+        assertEquals("the", words().first())
+        val left = pad.copy(x = 60f)
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("teh adn", editor.toString()) // the first refresh ran before the editor moved
+
+        connection.setSelection(7, 7) // the editor moves before reporting the update
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("teh adn", editor.toString())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+        assertEquals("and", words().first())
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("teh and ", editor.toString())
+    }
+
+    @Test fun queuedMovementUsesTheLivePreMoveTextNotWhatWasLastRendered() {
+        prepareSuggestionContexts()
+        connection.setSelection(0, 3)
+        connection.commitText("recieve", 1) // input changes before the strip has repainted
+        val moved = pad.copy(x = 254f)
+        touch(MotionEvent.ACTION_DOWN, pad)
+        touch(MotionEvent.ACTION_MOVE, moved)
+        touch(MotionEvent.ACTION_UP, moved)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+        val left = pad.copy(x = 60f)
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("recieve adn", editor.toString())
+        connection.setSelection(11, 11)
+        service.onUpdateSelection(7, 7, 11, 11, -1, -1)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("recieve and ", editor.toString())
+    }
+
+    @Test fun thePreviousDragCannotConfirmANewMovement() {
+        prepareSuggestionContexts()
+        for ((x, landed) in listOf(254f to 7, 146f to 3)) {
+            val moved = pad.copy(x = x)
+            touch(MotionEvent.ACTION_DOWN, pad)
+            touch(MotionEvent.ACTION_MOVE, moved)
+            touch(MotionEvent.ACTION_UP, moved)
+            if (landed == 7) connection.setSelection(landed, landed) // first drag lands before the next starts
+        }
+        val looper = shadowOf(Looper.getMainLooper())
+        looper.idleFor(Duration.ofMillis(20))
+        val left = pad.copy(x = 60f)
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("teh adn", editor.toString())
+        connection.setSelection(3, 3)
+        service.onUpdateSelection(7, 7, 3, 3, -1, -1)
+        looper.idleFor(Duration.ofMillis(20))
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("the  adn", editor.toString())
+    }
+
+    @Test fun aKnownHorizontalEdgeDoesNotLeaveSuggestionsFrozen() {
+        prepareSuggestionContexts()
+        connection.setSelection(7, 7)
+        service.onUpdateSelection(3, 3, 7, 7, -1, -1)
+        val looper = shadowOf(Looper.getMainLooper())
+        looper.idleFor(Duration.ofMillis(20))
+        assertEquals("and", words().first())
+        val moved = pad.copy(x = 254f)
+        touch(MotionEvent.ACTION_DOWN, pad)
+        touch(MotionEvent.ACTION_MOVE, moved)
+        touch(MotionEvent.ACTION_UP, moved)
+        looper.idleFor(Duration.ofMillis(20))
+        val left = pad.copy(x = 60f)
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("teh and ", editor.toString())
+    }
+
+    @Test fun aDifferentKnownOffsetInvalidatesEvenIdenticalSurroundingText() {
+        prepareSuggestionContexts()
+        val prefix = "untouched ".repeat(20) + "teh"
+        editor.clear()
+        editor.append("$prefix $prefix ")
+        val second = 2 * prefix.length + 1
+        connection.setSelection(prefix.length, prefix.length)
+        service.onUpdateSelection(3, 3, prefix.length, prefix.length, -1, -1)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+        assertEquals("the", words().first())
+        connection.setSelection(second, second)
+        val left = pad.copy(x = 60f)
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("$prefix $prefix ", editor.toString())
+    }
+
+    @Test fun aTapCannotChooseAWordRenderedAfterFingerDown() {
+        prepareSuggestionContexts()
+        val left = pad.copy(x = 60f)
+        touch(MotionEvent.ACTION_DOWN, left)
+        connection.setSelection(7, 7)
+        service.onUpdateSelection(3, 3, 7, 7, -1, -1)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+        assertEquals("and", words().first())
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("teh adn", editor.toString())
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("teh and ", editor.toString())
+    }
+
+    @Test fun manualCorrectionStillWorksWithUnknownOffsetOrLegacyCursorReads() {
+        cursorOffsetKnown = false
+        for (surrounding in listOf(true, false)) {
+            exposesSurroundingText = surrounding
+            prepareSuggestionContexts()
+            connection.setSelection(7, 7)
+            service.onUpdateSelection(3, 3, 7, 7, -1, -1)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+            val left = pad.copy(x = 60f)
+            touch(MotionEvent.ACTION_DOWN, left)
+            touch(MotionEvent.ACTION_UP, left)
+            assertEquals("teh and ", editor.toString())
+        }
+    }
+
+    @Test fun recoveringEditorDataDoesNotConfirmAQueuedMove() {
+        prepareSuggestionContexts()
+        exposesSurroundingText = false
+        exposesCursorText = false
+        val moved = pad.copy(x = 254f)
+        touch(MotionEvent.ACTION_DOWN, pad)
+        touch(MotionEvent.ACTION_MOVE, moved)
+        exposesSurroundingText = true
+        exposesCursorText = true
+        touch(MotionEvent.ACTION_UP, moved)
+        val left = pad.copy(x = 60f)
+        val looper = shadowOf(Looper.getMainLooper())
+        looper.idleFor(Duration.ofMillis(20))
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("teh adn", editor.toString())
+        connection.setSelection(7, 7)
+        service.onUpdateSelection(3, 3, 7, 7, -1, -1)
+        looper.idleFor(Duration.ofMillis(20))
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("teh and ", editor.toString())
+    }
+
+    @Test fun aMissingEditorBufferNeverAuthorizesAnOldSuggestion() {
+        prepareSuggestionContexts()
+        exposesSurroundingText = false
+        exposesCursorText = false
+        val left = pad.copy(x = 60f)
+        touch(MotionEvent.ACTION_DOWN, left)
+        touch(MotionEvent.ACTION_UP, left)
+        assertEquals("teh adn", editor.toString())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+        assertTrue(words().isEmpty())
     }
 
     @Test fun inlineSuggestionCannotReceiveATapWhileTrackpadOwnsTheStrip() {

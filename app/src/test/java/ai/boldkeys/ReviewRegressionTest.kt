@@ -45,7 +45,7 @@ class ReviewRegressionTest {
     }
 
     private fun pick(word: String) {
-        ReflectionHelpers.setField(service, "shown", listOf(word))
+        renderTestSuggestions(service, connection, listOf(word))
         service.onPick(0)
     }
 

@@ -481,7 +481,7 @@ private class AppearanceKeyboard(context: Context) : LinearLayout(context), Keyb
     override fun onText(text: String) = Unit
     override fun onDelete() = Unit
     override fun onEnter() = Unit
-    override fun onPick(index: Int) = Unit
+    override fun onPick(index: Int) = false
     override fun onMove(dx: Int, dy: Int, select: Boolean) {
         if (keys.pickerOpen()) keys.pickerScroll(dx, dy)
     }

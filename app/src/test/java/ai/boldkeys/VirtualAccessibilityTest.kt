@@ -3,7 +3,6 @@ package ai.boldkeys
 import android.app.Activity
 import android.graphics.Rect
 import android.os.Bundle
-import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.ViewCompat
@@ -80,42 +79,41 @@ class VirtualAccessibilityTest {
         click(keyboard,"Close picker");assertTrue(click(keyboard,"q"))
     }
     @Test fun candidateNodesAreBoundedSensitiveAndStaleSafe() {
-        val bar=SuggestionBar(activity,Feedback(activity),object:SuggestionBar.Listener {override fun onPick(index:Int){picks+=index};override fun onMove(dx:Int,dy:Int,select:Boolean){}},{false});attach(bar)
+        val bar=SuggestionBar(activity,Feedback(activity),object:SuggestionBar.Listener {override fun onPick(index:Int)=picks.add(index);override fun onMove(dx:Int,dy:Int,select:Boolean){}},{false});attach(bar)
         bar.setSuggestions(listOf("secretCandidate","other"));val old=node(bar,"Suggestion 1: secretCandidate").first
         if(android.os.Build.VERSION.SDK_INT>=34)assertTrue(provider(bar).createAccessibilityNodeInfo(old)!!.isAccessibilityDataSensitive)
         repeat(30){bar.setSuggestions(listOf("replacement$it"))}
         assertFalse(provider(bar).performAction(old,AccessibilityNodeInfo.ACTION_CLICK,null));assertTrue(click(bar,"Suggestion 1: replacement29"));assertEquals(listOf(0),picks)
         bar.setSuggestions(emptyList());assertEquals(listOf("Trackpad"),nodes(bar).map{it.second.contentDescription.toString()});assertFalse(node(bar,"Trackpad").second.isClickable)
     }
-    @Test fun trackpadAndCandidateClicksWaitForAFreshSuggestion() {
+    @Test fun accessibilityMovementInvalidatesCachedCandidateEvenWhenTheWordsDoNotChange() {
+        val moves = mutableListOf<Int>()
         val bar = SuggestionBar(activity, Feedback(activity), object : SuggestionBar.Listener {
-            override fun onPick(index: Int) { picks += index }
-            override fun onMove(dx: Int, dy: Int, select: Boolean) {}
+            override fun onPick(index: Int) = picks.add(index)
+            override fun onMove(dx: Int, dy: Int, select: Boolean) { moves += dx }
         }, { false })
         attach(bar)
         val words = listOf("the", "ten")
         bar.setSuggestions(words)
-        fun touch(action: Int, x: Float) {
-            val event = MotionEvent.obtain(0L, 10L, action, x, 25f, 0)
-            try { assertTrue(bar.dispatchTouchEvent(event)) } finally { event.recycle() }
-        }
-        touch(MotionEvent.ACTION_DOWN, bar.width / 2f)
-        touch(MotionEvent.ACTION_MOVE, bar.width / 2f + 40f)
-        touch(MotionEvent.ACTION_UP, bar.width / 2f + 40f)
-        assertFalse(click(bar, "Trackpad"))
-        assertFalse(click(bar, "Suggestion 1: the"))
-        assertTrue(picks.isEmpty())
+        val click = AccessibilityNodeInfo.ACTION_CLICK
+        val old = node(bar, "Suggestion 1: the").first
+        val pad = node(bar, "Trackpad")
+        assertFalse(pad.second.isClickable)
+        assertTrue(click(bar, "Trackpad", R.id.a11y_move_right))
+        assertEquals(listOf(1), moves)
+        assertFalse(provider(bar).performAction(old, click, null))
+        assertFalse(node(bar, "Suggestion 1: the").second.isClickable)
 
-        // A new caret may produce exactly the same candidates.
         bar.setSuggestions(words)
-        assertTrue(click(bar, "Trackpad"))
+        assertFalse(provider(bar).performAction(old, click, null))
+        assertFalse(provider(bar).performAction(pad.first, click, null))
         assertTrue(click(bar, "Suggestion 1: the"))
-        assertEquals(listOf(0, 0), picks)
+        assertEquals(listOf(0), picks)
     }
 
     @Test fun trackpadHasExplicitMovementAndSelectionActions() {
         val moves=mutableListOf<Triple<Int,Int,Boolean>>()
-        val bar=SuggestionBar(activity,Feedback(activity),object:SuggestionBar.Listener {override fun onPick(index:Int){};override fun onMove(dx:Int,dy:Int,select:Boolean){moves+=Triple(dx,dy,select)}},{false});attach(bar)
+        val bar=SuggestionBar(activity,Feedback(activity),object:SuggestionBar.Listener {override fun onPick(index:Int)=false;override fun onMove(dx:Int,dy:Int,select:Boolean){moves+=Triple(dx,dy,select)}},{false});attach(bar)
         assertTrue(click(bar,"Trackpad",R.id.a11y_move_left));assertTrue(click(bar,"Trackpad",R.id.a11y_select_down));assertEquals(listOf(Triple(-1,0,false),Triple(0,1,true)),moves)
     }
     @Test fun focusDoesNotTypeUntilExplicitActivation() {
@@ -130,7 +128,7 @@ class VirtualAccessibilityTest {
         org.robolectric.Shadows.shadowOf(manager).setTouchExplorationEnabled(true)
         val events=mutableListOf<android.view.accessibility.AccessibilityEvent>()
         val parent=object:android.widget.FrameLayout(activity){override fun requestSendAccessibilityEvent(child:View,event:android.view.accessibility.AccessibilityEvent):Boolean{events+=android.view.accessibility.AccessibilityEvent.obtain(event);return super.requestSendAccessibilityEvent(child,event)}}
-        val bar=SuggestionBar(activity,Feedback(activity),object:SuggestionBar.Listener {override fun onPick(index:Int){};override fun onMove(dx:Int,dy:Int,select:Boolean){}},{false})
+        val bar=SuggestionBar(activity,Feedback(activity),object:SuggestionBar.Listener {override fun onPick(index:Int)=false;override fun onMove(dx:Int,dy:Int,select:Boolean){}},{false})
         activity.setContentView(parent);parent.addView(bar);bar.measure(View.MeasureSpec.makeMeasureSpec(480,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));bar.layout(0,0,480,bar.measuredHeight)
         bar.setSuggestions(listOf("privateLearnedCandidate"));val id=node(bar,"Suggestion 1: privateLearnedCandidate").first
         assertTrue(provider(bar).performAction(id,AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,null));events.clear()

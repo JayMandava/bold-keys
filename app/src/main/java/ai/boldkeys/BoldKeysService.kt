@@ -40,7 +40,21 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     @Volatile private var learningAllowed = false // no editor means no personalized updates
     private var urlLike = false // a web-address field: suggestions only, nothing is changed for the user
     private var smart = false // dictionary features allowed by the editor; URI fields use suggestions only
-    private var shown: List<String> = emptyList()
+    private data class SuggestionTarget(
+        val editor: InputConnection,
+        val snapshot: TypingBoundary.Snapshot,
+        val language: String,
+        val reportedSelection: Pair<Int, Int>?,
+    )
+    private data class DisplayedSuggestions(val words: List<String>, val target: SuggestionTarget)
+    private var shown: DisplayedSuggestions? = null
+    private data class PendingCaretMove(
+        val editor: InputConnection,
+        val origin: SuggestionTarget?,
+        val reportedSelection: Pair<Int, Int>?,
+    )
+    private var pendingCaretMove: PendingCaretMove? = null
+    private var moveOriginCaptured = false
 
     // The context model (optional): judges the word just typed by the sentence around it, a moment after the space is typed.
     private val lmWorker = Executors.newSingleThreadExecutor()
@@ -335,7 +349,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
         saveLearned()
         clearTransientTypingEdits()
         selStart = info.initialSelStart; selEnd = info.initialSelEnd
-        smart = false; shown = emptyList() // no prior-editor candidates while new input policy is being applied
+        smart = false; shown = null // no prior-editor candidates while new input policy is being applied
         super.onStartInput(info, restarting)
         applyLearningPolicy(info)
         if (::kb.isInitialized) kb.resetAccessibilityInput()
@@ -405,7 +419,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
         cancelVoice(); voiceEditor = false; updateVoice()
         super.onFinishInput()
         saveLearned()
-        learningAllowed = false; smart = false; shown = emptyList()
+        learningAllowed = false; smart = false; shown = null
         if (::bar.isInitialized) bar.setSuggestions(emptyList())
         if (::kb.isInitialized) { kb.personalizedLearningAllowed = false; kb.resetAccessibilityInput() }
     }
@@ -449,6 +463,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     // ---- typing
 
     override fun onText(text: String) {
+        pendingCaretMove = null
         if (voicePhase != KeyboardView.VoiceState.IDLE) cancelVoice()
         ++lmJob; lmCaret = null
         val period = deferredPeriod
@@ -608,6 +623,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
 
     /** A letter was held and an accented form chosen: it replaces the plain letter that was typed when the key went down. */
     override fun onAccent(accent: String) {
+        pendingCaretMove = null
         deferredPeriod = null; ++lmJob
         if (voicePhase != KeyboardView.VoiceState.IDLE) cancelVoice()
         val ic = currentInputConnection ?: return
@@ -620,6 +636,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     }
 
     override fun onDelete() {
+        pendingCaretMove = null
         deferredPeriod = null; ++lmJob
         if (voicePhase != KeyboardView.VoiceState.IDLE) cancelVoice()
         val ic = currentInputConnection ?: return
@@ -656,6 +673,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     }
 
     override fun onEnter() {
+        pendingCaretMove = null
         deferredPeriod = null; ++lmJob
         if (voicePhase != KeyboardView.VoiceState.IDLE) cancelVoice()
         firstSpace = null
@@ -685,13 +703,6 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
 
     // ---- suggestions
 
-    /** The letters just before the cursor, if the cursor is at the end of a word. */
-    private fun currentWord(): String {
-        val ic = currentInputConnection ?: return ""
-        val before = ic.getTextBeforeCursor(40, 0)?.toString() ?: return ""
-        return wordAtEnd(before)
-    }
-
     private fun wordAtEnd(context: String): String {
         val before = context.takeLast(40)
         var i = before.length
@@ -714,27 +725,72 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
             info.inputType and InputType.TYPE_MASK_VARIATION !in SECRET_VARIATIONS
     }
 
+    private fun suggestionTarget(ic: InputConnection): SuggestionTarget? {
+        val snapshot = editorSnapshot(ic) ?: run {
+            // Some editors implement only the older cursor-relative reads.
+            if (!ic.getSelectedText(0).isNullOrEmpty()) return null
+            val before = ic.getTextBeforeCursor(TypingBoundary.LOOK_BEHIND, 0)?.toString() ?: return null
+            val after = ic.getTextAfterCursor(1, 0) ?: return null
+            TypingBoundary.Snapshot(before, after.firstOrNull(), null, false)
+        }
+        if (snapshot.hasSelection) return null
+        return SuggestionTarget(ic, snapshot, lang, if (snapshot.caret == null) reportedSelection() else null)
+    }
+
+    private fun reportedSelection(): Pair<Int, Int>? = if (selStart >= 0 && selEnd >= 0) selStart to selEnd else null
+
+    private fun awaitingCaret(target: SuggestionTarget?): Boolean {
+        val move = pendingCaretMove ?: return false
+        if (target == null) return true
+        if (target.editor !== move.editor) return false
+        val origin = move.origin
+        if (origin == null) {
+            if (move.reportedSelection != null && reportedSelection()?.let { it != move.reportedSelection } == true) return false
+            // A recovered editor read may still be at the pre-dispatch cursor.
+            pendingCaretMove = move.copy(origin = target)
+            return true
+        }
+        if (target.snapshot.before != origin.snapshot.before || target.snapshot.after != origin.snapshot.after) return false
+        val before = origin.snapshot.caret
+        val after = target.snapshot.caret
+        if (before != null && after != null && before != after) return false
+        val previous = origin.reportedSelection
+        val current = target.reportedSelection
+        return previous == null || current == null || previous == current
+    }
+
+    override fun onStaleSuggestionTap() = scheduleRefresh()
+
     private fun refreshStrip() {
         if (!::bar.isInitialized || bar.trackpadActive) return
         val e = engine
-        val ic = currentInputConnection
-        val word = if (smart && e != null && ic != null && ic.getSelectedText(0).isNullOrEmpty()) currentWord() else ""
-        val out = when {
-            e == null || !suggestOn || !editorAllowsSuggestions() || ic == null -> emptyList()
-            word.isNotEmpty() -> {
-                val before = ic.getTextBeforeCursor(160, 0)?.toString().orEmpty().dropLast(word.length)
-                e.suggest(word, 2, previousWord(before)).map { matchCase(word, it.word) }
-            }
-            nextWordOn && ic.getSelectedText(0).isNullOrEmpty() -> nextWordSuggestions(e, ic)
-            else -> emptyList()
+        val target = if (e != null && suggestOn && editorAllowsSuggestions()) currentInputConnection?.let(::suggestionTarget) else null
+        // A timer can run before the app applies a queued arrow. Keep the old strip frozen.
+        if (awaitingCaret(target)) {
+            if (target == null) publishSuggestions(emptyList(), null)
+            return
         }
-        shown = out.filter(SuggestionSafety::allows)
-        bar.setSuggestions(shown)
+        pendingCaretMove = null
+        val words = if (e != null && target != null) {
+            val before = target.snapshot.before
+            val word = wordAtEnd(before)
+            when {
+                word.isNotEmpty() -> e.suggest(word, 2, previousWord(before.dropLast(word.length))).map { matchCase(word, it.word) }
+                nextWordOn -> nextWordSuggestions(e, before.takeLast(60))
+                else -> emptyList()
+            }.filter(SuggestionSafety::allows)
+        } else emptyList()
+        publishSuggestions(words, target)
+    }
+
+    private fun publishSuggestions(words: List<String>, target: SuggestionTarget?) {
+        val previous = shown
+        shown = target?.takeIf { words.isNotEmpty() }?.let { DisplayedSuggestions(words, it) }
+        if (::bar.isInitialized) bar.setSuggestions(words, renew = previous != shown)
     }
 
     /** With no word being typed: the words that most often follow the one just finished, or the usual ways to start a sentence. */
-    private fun nextWordSuggestions(e: SpellEngine, ic: android.view.inputmethod.InputConnection): List<String> {
-        val before = ic.getTextBeforeCursor(60, 0)?.toString() ?: return emptyList()
+    private fun nextWordSuggestions(e: SpellEngine, before: String): List<String> {
         if (before.isNotEmpty() && !before.last().isWhitespace()) return emptyList() // right after punctuation or a symbol: nothing sensible to offer
         val trimmed = before.trimEnd()
         val sentenceStart = trimmed.isEmpty() || trimmed.last() in ".!?" || before.endsWith("\n")
@@ -745,36 +801,34 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
         return list.map { w -> if (sentenceStart) w.replaceFirstChar { it.uppercase() } else w }
     }
 
-    override fun onPick(index: Int) {
-        if (::bar.isInitialized && bar.ownsStripTouches()) return
+    override fun onPick(index: Int): Boolean {
+        if (::bar.isInitialized && bar.ownsStripTouches()) return false
+        if (!editorAllowsSuggestions() || !suggestOn || (::kb.isInitialized && kb.pickerOpen())) return false
+        val ic = currentInputConnection ?: return false
+        val rendered = shown ?: return false
+        val pick = rendered.words.getOrNull(index) ?: return false
+        if (!LearningData.validWord(pick) || !SuggestionSafety.allows(pick)) return false
+        val live = suggestionTarget(ic)
+        if (rendered.target.editor !== ic || rendered.target != live || awaitingCaret(live)) {
+            scheduleRefresh()
+            return false
+        }
+
+        val before = rendered.target.snapshot.before
+        val word = wordAtEnd(before)
         deferredPeriod = null
         if (voicePhase != KeyboardView.VoiceState.IDLE) cancelVoice()
-        if (::kb.isInitialized && kb.pickerOpen()) return // a tap on the trackpad must not drop a word into the text while the picker is open
-        val ic = currentInputConnection ?: return
-        val pick = shown.getOrNull(index) ?: return
-        if (!editorAllowsSuggestions() || !suggestOn || !LearningData.validWord(pick) || !SuggestionSafety.allows(pick) || !ic.getSelectedText(0).isNullOrEmpty()) return
         firstSpace = null
-        val word = currentWord()
-        val before = ic.getTextBeforeCursor(160, 0)?.toString().orEmpty().dropLast(word.length)
-        // Consume the displayed choice once; a repeated accessibility/touch action cannot learn it twice.
-        shown = emptyList()
+        shown = null
         ++lmJob
-        if (learningAllowed) {
+        val inserted = if (word.isEmpty()) ic.commitText("$pick ", 1) else replaceBeforeCursor(ic, word, "$pick ")
+        if (inserted && learningAllowed) {
             reloadLearnedIfChanged()
-            engine?.let { it.noteTyped(pick, previousWordForLearning(it, before), selected = true) }
+            engine?.let { it.noteTyped(pick, previousWordForLearning(it, before.dropLast(word.length)), selected = true) }
         }
-        if (word.isEmpty()) { // a next-word suggestion: just add it
-            ic.commitText("$pick ", 1)
-            undo = null
-            refreshAutoCaps(); refreshStrip()
-            return
-        }
-        ic.beginBatchEdit()
-        ic.deleteSurroundingText(word.length, 0)
-        ic.commitText("$pick ", 1)
-        ic.endBatchEdit()
         undo = null
         refreshAutoCaps(); refreshStrip()
+        return inserted
     }
 
     /** Gives [cand] the capitals [typed] had: ALL CAPS stays all caps, a first capital stays a first capital. */
@@ -787,11 +841,14 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
     // ---- trackpad
 
     private fun resetTrackpad() {
+        pendingCaretMove = null
+        moveOriginCaptured = false
         if (::bar.isInitialized) bar.resetTouch(notify = false)
         dragAnchor = -1
     }
 
     override fun onTrackpadGesture(active: Boolean) {
+        moveOriginCaptured = false
         dragAnchor = -1
         if (!active) scheduleRefresh()
     }
@@ -802,6 +859,23 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
         if (dx != 0 || dy != 0) clearTransientTypingEdits()
         if (kb.isCurrencyHeld()) { kb.trackpadVolume(dy); return } // the currency key (with the speaker) is held: the trackpad's up and down are the volume
         if (kb.pickerOpen()) { kb.pickerScroll(dx, dy); return } // with the symbol or emoji picker open the trackpad scrolls it
+        val touchGesture = ::bar.isInitialized && bar.trackpadActive
+        if ((!touchGesture || !moveOriginCaptured || pendingCaretMove == null) && (dx != 0 || dy != 0)) {
+            moveOriginCaptured = touchGesture
+            val ic = currentInputConnection
+            val observableEditor = ic?.takeIf { suggestOn && editorAllowsSuggestions() }
+            val origin = observableEditor?.let(::suggestionTarget)
+            val atHorizontalEdge = origin?.snapshot?.caret != null && dy == 0 &&
+                ((dx < 0 && origin.snapshot.caret == 0) ||
+                    (dx > 0 && origin.snapshot.after == null && ic?.getTextAfterCursor(1, 0)?.isEmpty() == true))
+            if (!atHorizontalEdge) {
+                pendingCaretMove = observableEditor?.let { PendingCaretMove(it, origin, reportedSelection()) }
+            } else {
+                val prior = pendingCaretMove
+                if (prior?.origin != null && prior.origin != origin) pendingCaretMove = null
+            }
+        }
+        if (!touchGesture) scheduleRefresh()
         val meta = if (select) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0
         fun press(code: Int, times: Int) {
             repeat(kotlin.math.abs(times)) {

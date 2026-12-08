@@ -18,7 +18,7 @@ import org.robolectric.annotation.Config
 class InlineAutofillStripTest {
     private val context = RuntimeEnvironment.getApplication()
     private val bar = SuggestionBar(context, Feedback(context), object : SuggestionBar.Listener {
-        override fun onPick(index: Int) = Unit
+        override fun onPick(index: Int) = true
         override fun onMove(dx: Int, dy: Int, select: Boolean) = Unit
     }) { false }
     private val strip = InlineAutofillStrip(context, bar)
