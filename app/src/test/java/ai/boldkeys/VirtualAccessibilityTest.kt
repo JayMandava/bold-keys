@@ -65,12 +65,18 @@ class VirtualAccessibilityTest {
         click(keyboard,"Alt");click(keyboard,"Number sign");assertEquals(listOf("#"),typed)
         click(keyboard,"e",AccessibilityNodeInfo.ACTION_LONG_CLICK);assertTrue(click(keyboard,"é"));assertEquals(listOf("#","é"),typed)
     }
-    @Test fun oceanDriveExposesTheViLegendAsTheNumberSix() {
-        Prefs.put(activity, Prefs.THEME, KeyColour.OCEAN_DRIVE.id)
-        keyboard.applySettings()
-        assertTrue(click(keyboard, "Alt"))
-        assertTrue(click(keyboard, "6"))
-        assertEquals(listOf("6"), typed)
+    @Test fun editionArtworkDoesNotChangeTheAccessibleKeyActions() {
+        for (colour in listOf(KeyColour.OCEAN_DRIVE, KeyColour.CHRISTMAS)) {
+            typed.clear()
+            Prefs.put(activity, Prefs.THEME, colour.id)
+            keyboard.applySettings()
+            assertTrue(click(keyboard, "Alt"))
+            assertTrue(click(keyboard, "6"))
+            assertTrue(click(keyboard, "Symbols"))
+            assertTrue(click(keyboard, "Exclamation mark"))
+            assertEquals(listOf("6", "!"), typed)
+            assertTrue(click(keyboard, "Close picker"))
+        }
     }
     @Test fun pickerReplacesKeysAndRejectsStaleActions() {
         val q=node(keyboard,"q").first;click(keyboard,"Symbols")

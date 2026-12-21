@@ -477,6 +477,22 @@ class KeyboardViewTest {
         assertTrue("The voice outline should be coral", Color.green(recording) > Color.blue(recording) + 15)
     }
 
+    @Test fun christmasWhiteBacklightStillHonoursOffOnAndAuto() {
+        Prefs.put(activity, Prefs.THEME, KeyColour.CHRISTMAS.id)
+        Prefs.put(activity, Prefs.BACKLIGHT_LEVEL, 0.8f)
+        Prefs.setBacklightColor(activity, KeyColour.BLACK, "amber")
+        val ambient = keyboard.javaClass.getDeclaredField("ambient").apply { isAccessible = true }
+        val modes = listOf(Triple("off", 1f, 0f), Triple("on", 0f, 0.8f),
+            Triple("auto", 0f, 0f), Triple("auto", 0.5f, 0.4f))
+        for ((mode, roomDarkness, glow) in modes) {
+            Prefs.put(activity, Prefs.BACKLIGHT_MODE, mode)
+            ambient.setFloat(keyboard, roomDarkness)
+            keyboard.applySettings()
+            assertEquals(Prefs.backlightColors(KeyColour.CHRISTMAS).getValue("white"), field(keyboard, "glowRgb"))
+            assertEquals(mode, glow, field(keyboard, "glow") as Float, 0.001f)
+        }
+    }
+
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun transcriptionBacklightPulsesSlowlyWithoutChangingKeyboardSize() {

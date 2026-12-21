@@ -87,7 +87,7 @@ class KeyThemeTest {
     private fun contrast(a: Int, b: Int): Double = listOf(luminance(a), luminance(b)).sorted().let { (it[1] + 0.05) / (it[0] + 0.05) }
 
     @Test fun heritageLegendsAndSuggestionsHaveReadableContrast() {
-        for (colour in listOf(KeyColour.RED, KeyColour.BLACK_GOLD, KeyColour.WHITE_GOLD, KeyColour.OCEAN_DRIVE)) {
+        for (colour in KeyColour.entries.filterNot { KeyTheme(it).classic }) {
             val th = KeyTheme(colour)
             val base = Color.rgb(th.base[0].toInt(), th.base[1].toInt(), th.base[2].toInt())
             assertTrue("${colour.id} legends", contrast(th.legend, base) >= 4.5)
@@ -114,6 +114,11 @@ class KeyThemeTest {
         view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         view.layout(0, 0, width, view.measuredHeight)
     }
+
+    private fun hasColour(bitmap: Bitmap, rect: RectF, topOffset: Int, rgb: Int): Boolean =
+        (rect.top.toInt() + topOffset until rect.bottom.toInt() + topOffset).any { y ->
+            (rect.left.toInt() until rect.right.toInt()).any { x -> bitmap.getPixel(x, y) == rgb }
+        }
 
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun appearancePreviewShowsTheCardSurfaceOutsideTheKeyboardOutline() {
@@ -198,13 +203,13 @@ class KeyThemeTest {
                         assertEquals("${colour.id}: the suggestion strip meets the keys without a colour break", theme.bg, bmp.getPixel(x, y))
                     }
                 }
-                if (colour == KeyColour.OCEAN_DRIVE) {
+                if (theme.hasEditionLegends) {
                     for (x in listOf(width / 2 - 26, width / 2 + 26)) {
-                        assertEquals("Ocean Drive has a clean suggestion surface beside the trackpad", theme.bg, bmp.getPixel(x, bar.height / 2))
+                        assertEquals("${colour.id} has a clean suggestion surface beside the trackpad", theme.bg, bmp.getPixel(x, bar.height / 2))
                     }
                 }
                 val ridgeY = bar.height + (key(keyboard, 3, 2).bottom + 5.5f).toInt()
-                if (colour == KeyColour.BLACK || colour == KeyColour.BLACK_GOLD || colour == KeyColour.OCEAN_DRIVE) {
+                if (theme.hasBottomRidge) {
                     assertTrue("${colour.id} has a lower rim in its own trim colour",
                         Color.red(bmp.getPixel(width / 2, ridgeY)) > Color.red(theme.bg) + 80)
                 } else {
@@ -213,6 +218,12 @@ class KeyThemeTest {
                 val middleOfKey = bar.height + key(keyboard, 0, 0).centerY().toInt()
                 assertEquals("${colour.id} has no left border", theme.bg, bmp.getPixel(0, middleOfKey))
                 assertEquals("${colour.id} has no right border", theme.bg, bmp.getPixel(width - 1, middleOfKey))
+                if (colour == KeyColour.CHRISTMAS) {
+                    assertTrue("The Christmas tree is drawn on the 6 key",
+                        hasColour(bmp, key(keyboard, 1, 3), bar.height, theme.ringTop))
+                    assertTrue("The reindeer's red nose is drawn on the Symbols key",
+                        hasColour(bmp, key(keyboard, 3, 3), bar.height, theme.trimHighlight))
+                }
                 File(output, "${colour.id}-$width.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 val pixels = IntArray(width * bmp.height); bmp.getPixels(pixels, 0, width, 0, 0, width, bmp.height)
                 images += pixels.contentHashCode()

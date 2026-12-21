@@ -39,7 +39,8 @@ object Prefs {
         return string(c, backlightColorKey(colour), default).takeIf { it in palette } ?: default
     }
     fun setBacklightColor(c: Context, colour: KeyColour, color: String) {
-        if (color in backlightColors(colour)) put(c, backlightColorKey(colour), color)
+        val palette = backlightColors(colour)
+        if (palette.size > 1 && color in palette) put(c, backlightColorKey(colour), color)
     }
     fun backlightLevel(c: Context) = float(c, BACKLIGHT_LEVEL, 0.6f)
 
@@ -73,7 +74,11 @@ object Prefs {
     fun volumeSlide(c: Context) = bool(c, "volumeSlide", true)
 
     fun backlightColors(colour: KeyColour): Map<String, Int> =
-        if (colour == KeyColour.OCEAN_DRIVE) neonBacklightColors else classicBacklightColors
+        when (colour) {
+            KeyColour.OCEAN_DRIVE -> neonBacklightColors
+            KeyColour.CHRISTMAS -> christmasBacklightColors
+            else -> classicBacklightColors
+        }
 
     private fun backlightColorKey(colour: KeyColour) =
         if (colour == KeyColour.OCEAN_DRIVE) OCEAN_DRIVE_BACKLIGHT_COLOR else BACKLIGHT_COLOR
@@ -81,6 +86,7 @@ object Prefs {
     private val classicBacklightColors = linkedMapOf(
         "white" to 0xFFEAF2FF.toInt(), "amber" to 0xFFFFB347.toInt(), "blue" to 0xFF4DA3FF.toInt(), "green" to 0xFF5CF29A.toInt(),
     )
+    private val christmasBacklightColors = mapOf("white" to 0xFFFFFCF4.toInt())
     private val neonBacklightColors = linkedMapOf(
         "Neon aqua" to 0xFF50E6DD.toInt(), "Neon pink" to 0xFFFF51AA.toInt(), "Neon violet" to 0xFFAE83FF.toInt(),
     )

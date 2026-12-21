@@ -97,6 +97,23 @@ class SettingsScreensTest {
         violet.performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Selected"))
     }
 
+    @Test fun christmasUsesWhiteWithoutOverwritingTheOtherPalettes() {
+        val context = activity.get()
+        Prefs.setBacklightColor(context, KeyColour.BLACK, "amber")
+        Prefs.setBacklightColor(context, KeyColour.OCEAN_DRIVE, "Neon violet")
+        open("Appearance")
+        compose.onNodeWithText("Christmas").performScrollTo().performClick()
+        compose.onNodeWithText("Christmas").assertIsSelected()
+        assertEquals(KeyColour.CHRISTMAS.id, Prefs.theme(context))
+        val white = compose.onNodeWithContentDescription("white backlight color")
+        white.performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Selected"))
+        white.performClick()
+        compose.onNodeWithContentDescription("amber backlight color").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Neon violet backlight color").assertDoesNotExist()
+        assertEquals("amber", Prefs.backlightColor(context, KeyColour.BLACK))
+        assertEquals("Neon violet", Prefs.backlightColor(context, KeyColour.OCEAN_DRIVE))
+    }
+
     @Test fun appearanceOffersAnEditorAsSoonAsThisBuildIsSelected() {
         val context = activity.get()
         val resolver = context.contentResolver

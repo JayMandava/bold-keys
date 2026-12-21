@@ -505,9 +505,13 @@ class KeyboardView(
             }
             Kind.SPACE -> fitWord(canvas, "space", acx, cy - dp(2f), dp(13f), maxW)
             Kind.SPEED -> { clearShadow(); if (emojiKey) drawDotGrid(canvas, acx, cy) else drawShiftKey(canvas, acx, cy, false, maxW) }
-            Kind.SYM -> if (th.oceanDrive) drawFlamingo(canvas, acx, cy, maxW) else fitWord(canvas, "sym", acx, cy, dp(13f), maxW)
+            Kind.SYM -> when (th.colour) {
+                KeyColour.OCEAN_DRIVE -> drawFlamingo(canvas, acx, cy, maxW)
+                KeyColour.CHRISTMAS -> christmasKeyMarks.drawReindeer(canvas, acx, cy, min(dp(1f), maxW / 24f), th)
+                else -> fitWord(canvas, "sym", acx, cy, dp(13f), maxW)
+            }
             Kind.LAYER -> {
-                val color = if (th.oceanDrive && altMode != Shift.OFF) th.indicator else th.legend
+                val color = if (th.hasEditionLegends && altMode != Shift.OFF) th.indicator else th.legend
                 fitWord(canvas, "alt", acx, cy, dp(13f), maxW, color)
                 if (altMode == Shift.CAPS) { // locked: a thin bar in the legend colour
                     clearShadow(); line.shader = null; line.strokeWidth = dp(1.2f); line.color = color
@@ -528,8 +532,13 @@ class KeyboardView(
                 val rightSide = r.centerX() > width / 2f // from Y, H and B onward the small symbol sits in the right corner, as printed on the phone
                 if (secondary != null && isLetter) {
                     val gapEdge = dp(8f) // the same distance from either edge, measured to the glyph itself
-                    if (th.oceanDrive && secondary == "6") {
-                        drawOceanVi(canvas, t, gapEdge)
+                    if (th.hasEditionLegends && secondary == "6") {
+                        if (th.colour == KeyColour.OCEAN_DRIVE) {
+                            drawOceanVi(canvas, t, gapEdge)
+                        } else {
+                            val scale = min(dp(0.84f), (t.width() - gapEdge - dp(3f)) / 11f)
+                            christmasKeyMarks.drawTree(canvas, t.left + gapEdge, t.top + dp(14f), scale, th)
+                        }
                     } else {
                         small.textSize = dp(11.5f); small.color = th.legend; small.textAlign = Paint.Align.LEFT
                         if (glow > 0.01f) small.setShadowLayer(dp(3.5f), 0f, 0f, glowArgb(glow * 0.8f)) else small.clearShadowLayer()
@@ -577,7 +586,7 @@ class KeyboardView(
 
     /** The Bold's shift key: "aA" with a small outlined arrow and a bar for Caps Lock. */
     private fun drawShiftKey(canvas: Canvas, cx: Float, cy: Float, left: Boolean, maxW: Float) {
-        val color = if (th.oceanDrive && shift != Shift.OFF) th.indicator else th.legend
+        val color = if (th.hasEditionLegends && shift != Shift.OFF) th.indicator else th.legend
         legend.textSize = dp(13f); legend.color = color
         while (legend.measureText("aA") > maxW && legend.textSize > dp(8f)) legend.textSize -= dp(0.5f)
         val tw = legend.measureText("aA")
@@ -596,6 +605,8 @@ class KeyboardView(
         if (shift == Shift.CAPS) canvas.drawLine(ax - s * 0.7f, ay + s * 1.3f, ax + s * 0.7f, ay + s * 1.3f, icon)
         icon.strokeWidth = dp(1.8f)
     }
+
+    private val christmasKeyMarks by lazy { ChristmasKeyMarks() }
 
     private val oceanVi = Path().apply {
         moveTo(0f, 0f)
