@@ -439,7 +439,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.typingItems(context: 
             ExpandableHelp("Alt key behavior", "Tap Alt then a key for its small symbol.", "For a run of numbers, double-tap Alt, or hold it for half a second and let go: it stays on until you tap Alt again. You can also hold Alt with one thumb and type with the other.")
         }
         Section("While you type") {
-            SwitchRow("Autocorrect", "Fixes a misspelt word when you press space or punctuation. Backspace right after brings your word back.", correct) { correct = it; Prefs.put(context, "autocorrect", it) }
+            if (Lang.isPortuguese(language)) {
+                Note("Portuguese preview: tap a suggestion to use it. Space and punctuation won’t replace what you typed.")
+            } else {
+                SwitchRow("Autocorrect", "Fixes a misspelt word when you press space or punctuation. Backspace right after brings your word back.", correct) { correct = it; Prefs.put(context, "autocorrect", it) }
+            }
             SwitchRow("Suggestions", "Shows the likely words beside the trackpad.", suggest) { suggest = it; Prefs.put(context, "suggestions", it) }
             SwitchRow("Next-word suggestions", "Offers the likely next word as soon as you finish one. A quick tap on the trackpad takes the first suggestion.", nextW) { nextW = it; Prefs.put(context, "nextWord", it) }
             SwitchRow("Capitalise sentences", "Starts the next letter in capitals after a full stop, and at the start of a field.", caps) { caps = it; Prefs.put(context, "autocaps", it) }
@@ -654,7 +658,7 @@ private fun DictionaryContent(context: Context) {
                     Icon(Icons.Default.Add, contentDescription = null); Spacer(Modifier.width(4.dp)); Text("Add")
                 }
             }
-            ExpandableHelp("Learning and safety", "Words stay on this phone. Clear all learning removes words, preferences and word pairs.", "Words you add are kept as typed. A local filter limits explicit sexual terms, strong profanity and slurs in suggestions and automatic corrections, including personal words. It cannot catch every form or meaning. Words you type twice are added on their own. Choosing a suggestion also teaches it. Word preferences and immediately adjacent word pairs are counted locally with bounded storage. Clear all learning removes all three.")
+            ExpandableHelp("Learning and safety", "Words stay on this phone. Clear all learning removes words, preferences and word pairs for the selected language.", "Words you add are kept as typed. A local filter limits explicit sexual terms, strong profanity and slurs in suggestions and automatic corrections, including personal words. It cannot catch every form or meaning. Words you type twice are added on their own. Choosing a suggestion also teaches it. Word preferences and immediately adjacent word pairs are counted locally with bounded storage. Clear all learning removes all three for the selected language.")
         }
         Section(if (words.isEmpty()) "Your words" else "Your words (${words.size})") {
             if (words.isEmpty()) Note("Nothing yet. The keyboard learns words you type twice that it did not know.")
@@ -670,7 +674,7 @@ private fun DictionaryContent(context: Context) {
             if (!confirmClear) OutlinedButton(onClick = { confirmClear = true }, modifier = Modifier.fillMaxWidth()) { Text("Clear all learning") }
             else Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                 Column(Modifier.padding(16.dp)) {
-                    SettingsDescription("Remove all learned words, preferences and word pairs?")
+                    SettingsDescription("Remove learned words, preferences and word pairs for this language?")
                     Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { writeDictionary(context) { it.clear() }; confirmClear = false; refresh() }) { Text("Remove all") }
                         OutlinedButton(onClick = { confirmClear = false }) { Text("Keep them") }
@@ -697,7 +701,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.aboutItems(context: C
             Section("Version $version") { Note("Bold Keys works offline by default.") }
             Section("Credits") {
                 SettingsLink(onClick = openLicenses) { Text("Licenses & credits (available offline)") }
-                Note("English, French and German word frequencies come from FrequencyWords/OpenSubtitles (CC BY-SA 4.0); Next-word hints use only Common Voice text (CC0); spelling dictionaries retain CC BY-SA 4.0 terms. Nunito uses the SIL Open Font License. The offline credits include source details and separate third-party terms.")
+                Note("Word frequencies come from FrequencyWords/OpenSubtitles (CC BY-SA 4.0). English, French and German next-word hints use Common Voice (CC0); Portuguese hints are written for each locale. Nunito uses the SIL Open Font License. The offline credits include source details and separate third-party terms.")
                 Note("Inspired by the classic BlackBerry Bold 9900 keyboard. BlackBerry is a trademark of its owner; this app is independent and is not affiliated with or endorsed by BlackBerry.")
             }
         }

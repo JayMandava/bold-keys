@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix="bold-suggestions-") as directory:
     temp = Path(directory)
     baseline = subprocess.check_output(["git", "show", "e8ca3757286e7abf277432bbe7467349c624d305:app/src/main/java/ai/boldkeys/SpellEngine.kt"], cwd=root, text=True)
     (temp / "BaselineSpellEngine.kt").write_text(baseline.replace("SpellEngine", "BaselineSpellEngine"))
-    files = [str(source / f"{name}.kt") for name in ("SpellEngine", "LearningData", "Spelling", "Layouts", "SuggestionSafety")]
+    files = [str(source / f"{name}.kt") for name in ("SpellEngine", "LearningData", "Spelling", "Lang", "Layouts", "SuggestionSafety")]
     files += [str(temp / "BaselineSpellEngine.kt"), str(root / "tools/BenchmarkSuggestions.kt")]
     subprocess.run([java, "-cp", os.pathsep.join(compiler), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                     "-no-stdlib", "-no-reflect", "-classpath", compiler[1], "-d", str(temp / "classes"), *files], check=True)

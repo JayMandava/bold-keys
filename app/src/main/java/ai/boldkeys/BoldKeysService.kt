@@ -181,7 +181,8 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
         learnedStamp = 0L
         val generation = ++engineGeneration
         worker.execute {
-            val e = SpellEngine.fromTsv(assets.open(Lang.wordsAsset(language)).bufferedReader().use { it.readText() }, Lang.hasAccents(language))
+            val words = assets.open(Lang.wordsAsset(language)).bufferedReader().use { it.readText() }
+            val e = SpellEngine.fromTsv(words, Lang.hasAccents(language), Lang.extraAccentFold(language))
             runCatching { e.loadFollowers(assets.open(Lang.pairsAsset(language)).bufferedReader().use { it.readText() }) }
             if (language == "en") runCatching { e.loadSupplement(assets.open("suggestion_phrases_en.tsv").bufferedReader().use { it.readText() }) }
             ui.post {
@@ -498,7 +499,7 @@ class BoldKeysService : InputMethodService(), KeyboardView.Listener, SuggestionB
                 val recognized = e != null && Autofix.recognizesOnly(e, word)
                 val canLearn = standalone && snapshot.atWordEnd && learningAllowed && !recognized
                 // A colon or question mark can begin a URL scheme/query. Keep their raw prefix.
-                val mayCorrect = !recognized && standalone && snapshot.atWordEnd && snapshot.caret != null &&
+                val mayCorrect = Lang.autoReplaces(lang) && !recognized && standalone && snapshot.atWordEnd && snapshot.caret != null &&
                     text != ":" && text != "?"
                 val candidate = if (!mayCorrect) null else
                     TypingBoundary.englishI(word, ctx, lang, autoCapsOn)

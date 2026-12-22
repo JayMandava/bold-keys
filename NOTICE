@@ -12,6 +12,9 @@ Third-party material:
   and tools/data for exact source snapshots, grants, hashes and transformations.
 - app/src/main/assets/words_fr.tsv is derived from the FrequencyWords French list (CC BY-SA 4.0).
 - app/src/main/assets/words_de.tsv is derived from the FrequencyWords German list (CC BY-SA 4.0).
+- app/src/main/assets/words_pt-BR.tsv and words_pt-PT.tsv are separate preview
+  dictionaries derived from FrequencyWords (CC BY-SA 4.0). See portuguese-provenance.json
+  and tools/build_pt.py. Portuguese next-word hints are project-authored.
 - app/src/main/assets/emoji.tsv is built from Unicode's emoji-test.txt (Unicode License v3, https://www.unicode.org/license.txt) by tools/build_emoji.py.
 - app/src/main/assets/Nunito.ttf is licensed under the SIL Open Font License 1.1.
 - third_party/llama.cpp is a submodule under the MIT licence.

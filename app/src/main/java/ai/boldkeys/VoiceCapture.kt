@@ -70,7 +70,7 @@ internal class VoiceCapture(private val context: Context, private val language: 
                         try {
                             if (canceled.get()) local.cancel()
                             val pcm = audio.copyOf(count)
-                            try { result = local.transcribe(pcm, language) } finally { pcm.fill(0f) }
+                            try { result = local.transcribe(pcm, Lang.whisperLanguage(language)) } finally { pcm.fill(0f) }
                         } finally { local.close(); model = null }
                     }
                     if (result.isNullOrBlank()) error = "No transcript available. Please try again."

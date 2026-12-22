@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "dictionary_license": "CC-BY-SA-4.0",
+  "followers": "Project-authored chat choices, not corpus counts",
+  "locales": {
+    "pt-BR": {
+      "frequency_source": "https://github.com/hermitdave/FrequencyWords/blob/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018/pt_br/pt_br_50k.txt",
+      "source_sha256": "a61d6f2ede97c5daad5fb3907b72a228f0aff12668be6d24da590d20804fa611",
+      "words": 16000,
+      "authored_contexts": 28,
+      "assets": {
+        "words_pt-BR.tsv": "b8bc36ad5ad7f8b8296c3fe3a2b5af408b17e1ecd98a483daffdda5b07e03681",
+        "pairs_pt-BR.tsv": "941a99785aebc01e99c580d700d9c193a8757f714f17ef15199f10133e0df590"
+      }
+    },
+    "pt-PT": {
+      "frequency_source": "https://github.com/hermitdave/FrequencyWords/blob/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018/pt/pt_50k.txt",
+      "source_sha256": "f97704382f97273ff59488b1885e7ac90d20f81fd92e5fbad3e3ce43633f495c",
+      "words": 16000,
+      "authored_contexts": 28,
+      "assets": {
+        "words_pt-PT.tsv": "8973ac03be18960ad848ac0d261c1bb84abce1e390399a82a61dde77796a118b",
+        "pairs_pt-PT.tsv": "6520e845ca06659bcbde0e2d5ced3b2b39f602069d473c02c20845ac0139f533"
+      }
+    }
+  }
+}

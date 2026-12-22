@@ -34,6 +34,16 @@ License grants permit reuse under their terms; the application's own terms do
 not impose an additional restriction on the third-party licensed material.
 The bundled plaintext dictionaries are ordinary ZIP assets, not encrypted.
 
+PORTUGUESE TYPING PREVIEW
+Brazil and Portugal use the separate FrequencyWords 2018 pt_br and pt inputs
+from the snapshot and license above. Bold Keys filters the input to Portuguese
+letter forms, removes reviewed accentless errors and a few out-of-region entries,
+and keeps the 16,000 most frequent remaining words per locale. It converts the
+upstream word/count rows to TSV. The adapted word lists retain CC BY-SA 4.0.
+Exact inputs, asset hashes and reproduction: portuguese-provenance.json and
+tools/build_pt.py. The Portuguese next-word cues are short project-authored
+choices, not frequencies inferred from the subtitle corpus.
+
 NEXT-WORD DATA
 English, French and German hints now use only Mozilla Common Voice Sentence
 Collector contributors' text under CC0 1.0 Universal. No spelling dictionaries,

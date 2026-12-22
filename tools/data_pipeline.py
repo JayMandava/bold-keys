@@ -209,6 +209,20 @@ def verify_archive(archive, prefix):
         data = archive.read(prefix + name)
         if sha(data) != item['sha256'] or len(data) != item['bytes']:
             raise ValueError('Packaged prediction/dictionary digest mismatch: ' + name)
+    # Portuguese uses a separate preview recipe. Package the reviewed manifest
+    # and verify both regional tables, rather than trusting a bundle's copy.
+    pt_manifest = ASSETS / 'portuguese-provenance.json'
+    if archive.read(prefix + pt_manifest.name) != pt_manifest.read_bytes():
+        raise ValueError('Packaged Portuguese provenance differs from reviewed source')
+    pt_locales = read_json(pt_manifest)['locales']
+    if set(pt_locales) != {'pt-BR', 'pt-PT'}:
+        raise ValueError('Expected two Portuguese locales')
+    for locale, item in pt_locales.items():
+        if set(item['assets']) != {f'words_{locale}.tsv', f'pairs_{locale}.tsv'}:
+            raise ValueError('Incomplete Portuguese typing data: ' + locale)
+        for name, digest in item['assets'].items():
+            if sha(archive.read(prefix + name)) != digest or sha((ASSETS / name).read_bytes()) != digest:
+                raise ValueError('Portuguese typing data digest mismatch: ' + name)
     for path in (ASSETS / 'licenses').iterdir():
         if archive.read(prefix + 'licenses/' + path.name) != path.read_bytes():
             raise ValueError('Packaged license notice differs: ' + path.name)

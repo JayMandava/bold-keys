@@ -54,7 +54,7 @@ object Prefs {
     fun contextModel(c: Context) = bool(c, "contextModel", false) // needs a downloaded model, so off until the user turns it on
     fun spelling(c: Context) = string(c, "spelling", "us") // us or uk
     fun layout(c: Context) = string(c, "layout", "qwerty") // qwerty, qwertz or azerty
-    fun languageChoice(c: Context) = string(c, "language", "auto") // auto, en, fr or de
+    fun languageChoice(c: Context) = string(c, "language", "auto") // auto or an explicit language ID
     /** The language the dictionary and suggestions use: what the user chose, or (on auto) the one the layout belongs to. */
     fun language(c: Context) = languageChoice(c).let { if (it == "auto") (when (layout(c)) { "azerty" -> "fr"; "qwertz" -> "de"; else -> "en" }) else it }
 

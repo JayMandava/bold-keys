@@ -98,22 +98,28 @@ class PredictionDataChecks(unittest.TestCase):
 
     def test_archive_rejects_replaced_prediction_data_or_missing_license(self):
         manifest = pipeline.audit_assets()
-        for variant in ['valid', 'changed', 'missing-license']:
-            memory = io.BytesIO()
-            with zipfile.ZipFile(memory, 'w') as archive:
-                archive.writestr('assets/data-provenance.json', (pipeline.ASSETS / 'data-provenance.json').read_bytes())
-                for name in manifest['assets']:
-                    data = b'unapproved replacement' if variant == 'changed' and name == 'pairs.tsv' else (pipeline.ASSETS / name).read_bytes()
-                    archive.writestr('assets/' + name, data)
-                for path in (pipeline.ASSETS / 'licenses').iterdir():
-                    if variant != 'missing-license' or path.name != 'CommonVoice-CC0.txt':
-                        archive.writestr('assets/licenses/' + path.name, path.read_bytes())
-            with zipfile.ZipFile(memory) as archive:
-                if variant == 'valid':
-                    pipeline.verify_archive(archive, 'assets/')
-                else:
-                    with self.assertRaises((ValueError, KeyError)):
-                        pipeline.verify_archive(archive, 'assets/')
+        asset_names = {
+            *manifest['assets'], 'data-provenance.json', 'portuguese-provenance.json',
+            'words_pt-BR.tsv', 'words_pt-PT.tsv', 'pairs_pt-BR.tsv', 'pairs_pt-PT.tsv',
+        }
+        asset_names.update('licenses/' + path.name for path in (pipeline.ASSETS / 'licenses').iterdir())
+        for prefix in ('assets/', 'base/assets/'):
+            for missing, changed in (
+                (None, None), (None, 'pairs.tsv'), ('licenses/CommonVoice-CC0.txt', None),
+                (None, 'words_pt-BR.tsv'), ('pairs_pt-PT.tsv', None), (None, 'portuguese-provenance.json'),
+            ):
+                with self.subTest(prefix=prefix, missing=missing, changed=changed):
+                    memory = io.BytesIO()
+                    with zipfile.ZipFile(memory, 'w') as archive:
+                        for name in sorted(asset_names - {missing}):
+                            data = b'unapproved replacement' if name == changed else (pipeline.ASSETS / name).read_bytes()
+                            archive.writestr(prefix + name, data)
+                    with zipfile.ZipFile(memory) as archive:
+                        if missing is None and changed is None:
+                            pipeline.verify_archive(archive, prefix)
+                        else:
+                            with self.assertRaises((ValueError, KeyError)):
+                                pipeline.verify_archive(archive, prefix)
 
     def test_rare_contexts_use_independently_recurring_corpus_followers(self):
         lines = pipeline.sentences('rare common\nother common\nrare isolated\nhello q bridge\nother bridge')

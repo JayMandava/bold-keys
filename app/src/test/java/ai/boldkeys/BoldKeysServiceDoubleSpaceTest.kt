@@ -71,6 +71,23 @@ class BoldKeysServiceDoubleSpaceTest {
     private fun text() = connection.editable.toString()
     private fun space() { service.onText(" "); ShadowSystemClock.advanceBy(Duration.ofMillis(100)) }
 
+    @Test fun portuguesePreviewNeverReplacesOnSpaceOrAfterAPeriod() {
+        for (language in listOf("pt-BR", "pt-PT")) {
+            for (separator in listOf(" ", ".", "!")) {
+                setUp()
+                val e = SpellEngine(listOf("você" to 500000), true, Lang.extraAccentFold(language))
+                ReflectionHelpers.setField(service, "engine", e)
+                ReflectionHelpers.setField(service, "lang", language)
+                assertEquals("você", Autofix.fix(e, "voce", ""))
+                service.onText("voce")
+                service.onText(separator)
+                if (separator == ".") space()
+                assertEquals("voce" + separator + if (separator == ".") " " else "", text())
+                assertEquals(0, connection.deletions.size)
+            }
+        }
+    }
+
     @Test fun doubleSpaceOnlyReplacesTheSpaceAndNeverDamagesTheEmoji() {
         for (emoji in listOf("🙂", "❤️", "👍🏽", "👩🏾‍💻", "👨‍👩‍👧‍👦", "🇬🇧", "#️⃣")) {
             connection.editable!!.clear()

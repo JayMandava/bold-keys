@@ -5,7 +5,7 @@ import java.util.Locale
 
 /** Local, authored output policy, not a classification of what the user may type.
  * Whole lexical forms only: no substring, fuzzy matching, or accent stripping.
- * All three lists apply across layouts so changing language cannot surface a blocked alternative.
+ * All lists apply across layouts so changing language cannot surface a blocked alternative.
  * Ambiguous names/homographs and ordinary clinical/health vocabulary are deliberately omitted.
  * Finite lists cannot recognize every spelling, compound, euphemism or contextual meaning.
  */
@@ -47,7 +47,17 @@ object SuggestionSafety {
         porno pornos pornografie pornographie pornografisch pornographisch
         blowjob blowjobs handjob handjobs gangbang bukkake
     """)
-    private val blocked = english + french + german
+    private val portuguese = forms("""
+        caralho caralhos buceta bucetas boceta bocetas xoxota xoxotas piroca pirocas fodase foda-se
+        foder fodido fodida fodidos fodidas fodendo fodam fodeste fodeu fode foda fodes fodi
+        porra porras puta putas putaria putarias punheta punhetas punheteiro punheteiros
+        merda merdas merdinha merdinhas merdoso merdosos merdosa merdosas
+        cu cú cus cús cuzão cuzao cuzões cuzoes cuzinho cuzinhos cabrão cabrao cabrões cabroes
+        viado viados viadinho viadinhos maricas vadia vadias paneleiro paneleiros paneleirinho paneleirinhos
+        retardado retardados retardada retardadas pornográfico pornografico
+        pornografia pornô porno pornográficos pornograficos pornográfica pornografica
+    """)
+    private val blocked = english + french + german + portuguese
 
     internal fun key(word: String): String = Normalizer.normalize(
         word.replace('’', '\'').replace('‘', '\''), Normalizer.Form.NFC

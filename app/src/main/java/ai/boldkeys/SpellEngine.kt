@@ -8,7 +8,10 @@ import kotlin.math.min
  * Suggestions and autocorrect without any model: a frequency dictionary, a typo model that knows where the keys really are (a letter hit
  * next to the right one costs less than a random one), and the words the user has taught it. Fast enough to answer on every key press.
  */
-class SpellEngine(entries0: List<Pair<String, Int>>, val accented: Boolean = false) {
+class SpellEngine(
+    entries0: List<Pair<String, Int>>, val accented: Boolean = false,
+    private val extraAccentFold: Map<Char, Char> = emptyMap(),
+) {
     class Cand(val word: String, val score: Float, val cost: Float, val completion: Boolean)
 
     /** American -> British and back, for the pairs that exist. */
@@ -317,7 +320,7 @@ class SpellEngine(entries0: List<Pair<String, Int>>, val accented: Boolean = fal
     }
 
     /** The letter without its accent (only for a language that has them; English text passes through untouched). */
-    private fun fold(c: Char): Char = if (!accented) c else FOLD[c] ?: c
+    private fun fold(c: Char): Char = if (!accented) c else extraAccentFold[c] ?: FOLD[c] ?: c
     private fun fold(s: String): String = if (!accented) s else buildString(s.length) { for (c in s) append(fold(c)) }
 
     companion object {
@@ -337,8 +340,9 @@ class SpellEngine(entries0: List<Pair<String, Int>>, val accented: Boolean = fal
         var AC_COST = 1.25f // measured on the phone: fixes 79% of typos; see EvalActivity
         var AC_MIN_LOG = 9.5f
 
-        fun fromTsv(text: String, accented: Boolean = false): SpellEngine = SpellEngine(text.lineSequence().mapNotNull { l ->
-            val t = l.indexOf('\t'); if (t <= 0) null else l.substring(0, t) to (l.substring(t + 1).toIntOrNull() ?: 1)
-        }.toList(), accented)
+        fun fromTsv(text: String, accented: Boolean = false, extraAccentFold: Map<Char, Char> = emptyMap()): SpellEngine =
+            SpellEngine(text.lineSequence().mapNotNull { l ->
+                val t = l.indexOf('\t'); if (t <= 0) null else l.substring(0, t) to (l.substring(t + 1).toIntOrNull() ?: 1)
+            }.toList(), accented, extraAccentFold)
     }
 }

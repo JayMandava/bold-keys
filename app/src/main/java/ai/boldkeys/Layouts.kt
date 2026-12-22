@@ -41,7 +41,10 @@ object Layouts {
     }
 
     /** The languages on offer: the id kept in the settings, and its name. */
-    val LANGUAGES = listOf("auto" to "Auto", "en" to "English", "fr" to "Français", "de" to "Deutsch")
+    val LANGUAGES = listOf(
+        "auto" to "Auto", "en" to "English", "fr" to "Français", "de" to "Deutsch",
+        "pt-BR" to "Português (Brasil)", "pt-PT" to "Português (Portugal)",
+    )
 
     /** What press-and-hold on a letter offers, most common first. */
     val accents: Map<Char, String> = mapOf(
@@ -52,7 +55,15 @@ object Layouts {
     private val germanAccents: Map<Char, String> = accents + mapOf('a' to "äàáâãåæ", 'o' to "öòóôõœ", 'u' to "üùúû", 's' to "ßś")
 
     /** The hold-a-letter forms for [lang]: in the order that language wants them. */
-    fun accentsFor(lang: String): Map<Char, String> = if (lang == "de") germanAccents else accents
+    fun accentsFor(lang: String): Map<Char, String> = when {
+        lang == "de" -> germanAccents
+        Lang.isPortuguese(lang) -> portugueseAccents
+        else -> accents
+    }
+
+    private val portugueseAccents = accents + mapOf(
+        'a' to "ãáâàäåæ", 'e' to "éêèë", 'i' to "íîïì", 'o' to "õóôöòœ", 'u' to "úüùû",
+    )
 
     /** The pages of the SYM picker (emoji have their own picker, from the emoji key). */
     val symbolPages: List<List<String>> = listOf(
